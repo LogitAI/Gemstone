@@ -160,7 +160,7 @@ Gemstone 은 초기 단계의, 동작하는 프로토타입입니다. 각 행에
 | 영역 | 상태 |
 |---|---|
 | 스트리밍 채팅, 추론 표시, 도구 호출 | ✅ 구현 |
-| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b11 이상)에서 구현, mps 는 torchnative 대기 ([#84](https://github.com/LogitAI/Gemstone/issues/84)) |
+| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b11 이상)에서 구현, mps 는 아직 CI 로 검증되지 않음 |
 | 여러 모델 상주, 축출, `keep_alive` | ✅ 구현 |
 | OpenAI 호환 API (`/v1`, 도구 호출은 클라이언트로 전달) | 🟡 부분: `n` > 1, logprobs, embeddings 없음 |
 | Ollama 호환 API (chat, generate, tags, show, pull, delete, ps, copy, create, embed) | 🟡 부분: `push` 는 501, Modelfile · template · blobs 없음 |
