@@ -160,7 +160,7 @@ that tracks it. Python tests (a real model included) and the Kotlin network-laye
 | Area | State |
 |---|---|
 | Streaming chat, reasoning display, tool calling | ✅ Implemented |
-| One transformers engine, continuous batching, paged KV cache (CPU) | ✅ Implemented on PyTorch and on torchnative (CPU, 0.1.0b11 or newer); mps waits for torchnative ([#84](https://github.com/LogitAI/Gemstone/issues/84)) |
+| One transformers engine, continuous batching, paged KV cache (CPU) | ✅ Implemented on PyTorch and on torchnative (CPU, 0.1.0b11 or newer); mps not yet verified by a CI run |
 | Several resident models, eviction, `keep_alive` | ✅ Implemented |
 | OpenAI-compatible API (`/v1`, tool calls passed through) | 🟡 Partial: no `n` > 1, logprobs or embeddings |
 | Ollama-compatible API (chat, generate, tags, show, pull, delete, ps, copy, create, embed) | 🟡 Partial: `push` returns 501; no Modelfile, template or blobs |
