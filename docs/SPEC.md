@@ -650,8 +650,10 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
 - **Thinking (#118).** `think: false` passes `enable_thinking=False` to the chat template, so a
   Qwen3-style model skips its reasoning, and drops any `<think>` block from the reply; `think: true`
   (or a level string such as `"high"`) passes `enable_thinking=True` and returns the block as
-  `message.thinking`; unset passes nothing: the template's default applies (Qwen3 thinks) and the
-  `<think>` block stays in `content` as the model wrote it. `/api/chat` and `/api/generate` behave alike.
+  `message.thinking`; unset passes nothing: the template's default applies (Qwen3 thinks), and a
+  `<think>` block the model writes is returned as `message.thinking` (`thinking` on `/api/generate`),
+  never in `content`, as Ollama does ("The reasoning output and answer use separate fields",
+  docs.ollama.com/capabilities/thinking; #270). `/api/chat` and `/api/generate` behave alike.
 - **Options.** `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `repeat_penalty` and `seed`
   go to the engine unchanged; `num_predict` becomes `max_new_tokens` (unset or ≤ 0 means up to the
   context length); `stop` cuts the output at the first stop string and stops generation (best
