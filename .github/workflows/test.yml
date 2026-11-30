@@ -7,6 +7,8 @@ name: Tests
 #   gradle      the Kotlin client's common tests on the JVM, the Android host tests (Robolectric), and the web (Wasm) target compiles
 #   ios         compiles the iOS simulator arm64 target on macos-latest (compile only, no simulator
 #               or device run; owner approval relayed by the team leader, 2026-11-30, #268)
+#   pytest-macos-315t  api/tests on torchnative, CPython 3.15t, macos-latest (arm64), tokenizers built
+#               from source with RUSTFLAGS dynamic_lookup (#178; team leader, 2026-11-30)
 #   web-bundle  rebuilds the web client from app/; on develop it commits api/src/main/webpack when it differs
 #   native-desktop  builds the GraalVM native executable on Windows x64 through compose-multiplatform-extended
 #               (:app:packageNativeImage: one file, AWT and Skia linked in) and checks
@@ -133,6 +135,37 @@ jobs:
 
       - name: Compile the iOS simulator arm64 target
         run: ./gradlew :app:compileKotlinIosSimulatorArm64 --console=plain
+
+  pytest-macos-315t:
+    # api/tests on torchnative, free-threaded CPython 3.15t, macOS arm64: the README's macOS command,
+    # where tokenizers builds from source (RUSTFLAGS, #178) and float32 GEMM rounding differs from
+    # Linux x86_64. Standard free runner only (team leader, 2026-11-30). Expected red on
+    # test_q8_0_concurrent_greedy_requests_equal_sequential until thisisthepy/torchnative#464 ships.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      HF_HOME: ${{ github.workspace }}/.hf-cache
+      GEMSTONE_TEST_MODEL: HuggingFaceTB/SmolLM2-135M
+      GEMSTONE_TEST_ALLOW_DOWNLOAD: "1"
+      RUSTFLAGS: "-C link-arg=-undefined -C link-arg=dynamic_lookup"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.15t"
+
+      - name: Cache the Hugging Face model
+        uses: actions/cache@v4
+        with:
+          path: .hf-cache
+          key: hf-${{ env.GEMSTONE_TEST_MODEL }}-v1
+
+      - name: Install (torchnative, as in the README for macOS)
+        run: uv sync --locked --python 3.15t --extra torchnative
+
+      - name: Test
+        run: uv run --no-sync pytest -v -m "real_model or not real_model" -rs
 
   native-desktop:
     # SPEC S3.4 / #191: the desktop target as a GraalVM native image, Windows x64 only so far
