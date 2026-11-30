@@ -449,6 +449,12 @@ Unverified:
   CI saw a greedy reply diverge at a step where both candidates scored exactly 21.375. The
   equality criteria are therefore stated for float32; upstream PyTorch is not self-consistent in
   bfloat16 either.
+  On macOS arm64 even float32 is not batch-invariant: `F.linear` rows differ by 1e-5 to 2e-4 with the
+  batch size (upstream torch 2.15 and torchnative 0.1.0b11 alike), and the float32 `lm_head` of a q8_0
+  model flips a near-tie token, so `test_q8_0_concurrent_greedy_requests_equal_sequential` fails there.
+  S1.11 is kept (team leader decision, 2026-11-30); the fix is a batch-invariant arm64 decode GEMM in
+  torchnative ([thisisthepy/torchnative#464](https://github.com/thisisthepy/torchnative/issues/464)),
+  and the test stays red until it ships.
 - torchnative: `test_batching.py` passes on torchnative 0.1.0b10 and 0.1.0b11 (runs 44828289290,
   44877496387); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
 - Prefix sharing in continuous batching (`allow_block_sharing`) stays off, so that stateless
