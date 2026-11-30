@@ -295,11 +295,13 @@ Decided (2026-10-02):
 - The Python requirement is `>=3.13` (torchnative's floor). The standard interpreter is
   free-threaded CPython 3.15t on torchnative (decided 2026-10-17, #177); torchnative ships cp315t
   wheels from 0.1.0b6, and `--extra torchnative` installs its pre-release from PyPI. The upstream
-  PyTorch comparison stays on 3.13, because torch has no 3.15 wheels on macOS. The five native
-  dependencies without cp315t wheels (`psutil` as a direct dependency; `pyyaml`, `safetensors`,
+  PyTorch comparison stays on 3.13, chosen when torch had no 3.15 wheels on macOS (2026-10-17).
+  torch 2.15.0 now ships cp315t wheels for macOS arm64, Linux and Windows (in `uv.lock`), so that
+  reason no longer holds; moving the comparison is open (#178, agent note, not decided). The four
+  native dependencies without cp315t wheels (`psutil` as a direct dependency; `safetensors`,
   `tokenizers` and `hf-xet` as transitive dependencies of `transformers` and `huggingface-hub`;
-  `hf-xet` was dropped from direct dependencies in #242) are tracked in #178, and only
-  `test-torchnative.yml` builds them from source and caches the built wheels.
+  `hf-xet` was dropped from direct dependencies in #242; `pyyaml` has cp315t wheels from 6.0.4) are
+  tracked in #178, and only `test-torchnative.yml` builds them from source and caches the built wheels.
 - vLLM is not a dependency: a consequence of the torchnative decision, because vLLM assumes the
   CUDA PyTorch runtime and cannot run on torchnative.
 

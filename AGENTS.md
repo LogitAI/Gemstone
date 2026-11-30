@@ -239,8 +239,8 @@ status, decisions and open questions.
 Gradle and Python are independent toolchains. Neither needs the other to build.
 
 **Python API** (`>=3.13`, managed with `uv`). The standard interpreter is free-threaded CPython 3.15t on
-torchnative. The `torch` extra (upstream PyTorch) stays on 3.13, as CI runs it, because torch has no
-3.15 wheels on macOS. Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
+torchnative. The `torch` extra (upstream PyTorch) stays on 3.13, as CI runs it (chosen 2026-10-17, when torch
+had no 3.15 wheels on macOS; torch 2.15.0 has cp315t wheels, and moving it is open in #178). Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
 
 ```bash
 uv sync --python 3.13 --extra torch              # upstream PyTorch
