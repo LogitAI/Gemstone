@@ -59,7 +59,12 @@ uv sync --python 3.13 --extra torch   # or --python 3.15t --extra torchnative (n
 
 torchnative (0.1.0b11 or newer) ships free-threaded 3.15t wheels for Linux x86_64 / aarch64 and macOS arm64; on Windows use
 `--extra torch`. On 3.15t, `psutil`, `safetensors`, `tokenizers` and `hf-xet` have no free-threaded wheels
-yet, so `uv sync` builds them from source and needs a C compiler and Rust ([#178](https://github.com/LogitAI/Gemstone/issues/178)).
+yet, so `uv sync` builds them from source and needs a C compiler and Rust ([#178](https://github.com/LogitAI/Gemstone/issues/178)). On macOS, set this for that
+sync so the Rust extensions link against the interpreter at load time:
+
+```bash
+RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup' uv sync --python 3.15t --extra torchnative
+```
 
 **2. Start the model server** (port `23100`; the model downloads on first use)
 
