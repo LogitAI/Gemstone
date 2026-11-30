@@ -465,7 +465,9 @@ per token in use, not per maximum context. Part of S1.11.
 Implemented (#64), `api/src/main/engine.py`: batched requests run on transformers'
 `PagedAttentionCache` with `paged|sdpa` attention (`Engine(attn_implementation="sdpa_paged")`,
 the default) or `paged|eager` (`"eager_paged"`). From transformers 5.19 `paged|sdpa` is plain
-`sdpa` (transformers drops the prefix and serves the paged cache with it); the engine takes the
+`sdpa` (transformers drops the prefix and serves the paged cache with it), and 5.23 deprecates the
+prefixed name with a FutureWarning, so the engine requests plain `sdpa` and requires
+transformers >= 5.19 (#164 device run, 2026-11-30); pytest turns that warning into an error. The engine takes the
 implementation transformers settles on when it is the prefixless name of the requested one (#184,
 `api/tests/test_attention_switch.py`). Both are plain torch ops (gather, matmul or
 `scaled_dot_product_attention`, softmax). The cache holds `kv_cache_tokens` tokens (default 8192)

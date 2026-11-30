@@ -5,7 +5,7 @@ It uses only the public `torch` / `transformers` API, so it runs on whatever `im
 resolves to: upstream PyTorch, or torchnative, which replaces `import torch` on device.
 
 Concurrent requests are served by continuous batching (S1.12) on a paged KV cache (S1.13):
-transformers' `ContinuousBatchingManager` with the `paged|sdpa` (default) or `paged|eager`
+transformers' `ContinuousBatchingManager` with `sdpa` (default; formerly `paged|sdpa`) or `paged|eager`
 attention, both plain torch ops. Sampling is done per request by Gemstone's own logits
 processors (`_SAMPLERS` below), so temperature / top-k / top-p / min-p / seed are per request and a
 seeded sample does not depend on which other requests share the batch.
@@ -47,9 +47,11 @@ def queue_timeout_default() -> float:
         raise ValueError(f"GEMSTONE_QUEUE_TIMEOUT: {e}") from e
 
 # Attention implementations of the batched path. Both are plain torch ops (gather + SDPA, or
-# gather + matmul/softmax), so they are the ones torchnative can run.
+# gather + matmul/softmax), so they are the ones torchnative can run. From transformers 5.19 the
+# manager runs SDPA paged under the plain `sdpa` name; `paged|sdpa` is deprecated (a FutureWarning
+# in 5.23, removed after it). `paged|eager` keeps its prefix.
 PAGED_ATTENTION = {
-    "sdpa_paged": "paged|sdpa",
+    "sdpa_paged": "sdpa",
     "eager_paged": "paged|eager",
 }
 
@@ -546,8 +548,7 @@ class _Batcher:
         try:
             switched = model.config._attn_implementation
             if switched != self._paged and switched == self._paged.split("|", 1)[1]:
-                # transformers 5.19+ runs continuous batching on the plain implementation and drops
-                # the `paged|` prefix (all but `paged|eager`; the prefix goes away in 5.23): use it
+                # a model whose config rewrites a `paged|` name to the plain one: use what it chose
                 self._paged = switched
             if switched != self._paged:
                 raise _BatchingUnavailable(f"{type(model).__name__} cannot switch to {self._paged} attention.")

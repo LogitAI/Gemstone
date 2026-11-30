@@ -47,5 +47,13 @@ def test_batching_accepts_a_transformers_that_drops_the_paged_prefix():
 
 def test_batching_keeps_the_paged_name_where_transformers_keeps_it():
     model = FakeModel(drop_prefix=False)
-    assert batcher(model)._paged == "paged|sdpa"
     assert batcher(model, "eager_paged")._paged == "paged|eager"
+
+
+def test_sdpa_paged_asks_for_plain_sdpa():
+    """ `paged|sdpa` is deprecated (FutureWarning in transformers 5.23, removed after it). """
+    requested = []
+    model = FakeModel(drop_prefix=False)
+    model.set_attn_implementation = lambda name: (requested.append(name), setattr(model.config, "_attn_implementation", name))
+    assert batcher(model)._paged == "sdpa"
+    assert "paged|sdpa" not in requested
