@@ -294,10 +294,11 @@ at: Gradle 8.13 cannot configure this build on JDK 25. A JDK 21 must be installe
 Verification follows rule 8: redirect Gradle output to a file and read `$?`; run each target's test
 task as its own invocation; delete `app/build/test-results/` before counting.
 
-CI runs the Python tests, the quick-start check, `:app:desktopTest`, `:app:testDebugUnitTest` and `:app:compileKotlinWasmJs`,
+CI runs the Python tests, the quick-start check, `:app:desktopTest`, `:app:testDebugUnitTest`, `:app:compileKotlinWasmJs` and `:app:compileKotlinIosSimulatorArm64`,
 and the web bundle check on demand (`workflow_dispatch`, owner policy 2026-11-14, #239/#240), not on
-push, schedule or pull requests (#175). They are the jobs `pytest`, `quickstart`, `gradle`, `web-bundle` and `native-desktop` of
-`.github/workflows/test.yml`. `native-desktop` (windows-latest; owner approval 2026-11-13, #191) builds
+push, schedule or pull requests (#175). They are the jobs `pytest`, `quickstart`, `gradle`, `ios`, `web-bundle` and `native-desktop` of
+`.github/workflows/test.yml`. `ios` (macos-latest, a standard free runner; compile only, no simulator or device run;
+owner approval relayed by the team leader 2026-11-30, #268). `native-desktop` (windows-latest; owner approval 2026-11-13, #191) builds
 `:app:packageNativeImage` (through compose-multiplatform-extended's plugin) and checks that the executable opens its window, takes input and streams a chat reply (SmolLM2-135M-Instruct). A red `develop` is fixed forward by its own pull request. Test workflows are named `test.yml`, or
 `test-<target>.yml` only when their triggers or environment differ (`test-torchnative.yml`).
 
