@@ -59,7 +59,12 @@ uv sync --python 3.13 --extra torch   # 또는 --python 3.15t --extra torchnativ
 
 torchnative(0.1.0b11 이상)는 Linux x86_64 / aarch64 와 macOS arm64 용 free-threaded 3.15t wheel 을 제공합니다. Windows 에서는
 `--extra torch` 를 쓰세요. 3.15t 에서는 `psutil`, `safetensors`, `tokenizers`, `hf-xet` 에 free-threaded wheel 이
-아직 없어 `uv sync` 가 소스에서 빌드하므로 C 컴파일러와 Rust 가 필요합니다([#178](https://github.com/LogitAI/Gemstone/issues/178)).
+아직 없어 `uv sync` 가 소스에서 빌드하므로 C 컴파일러와 Rust 가 필요합니다([#178](https://github.com/LogitAI/Gemstone/issues/178)). macOS 에서는 Rust 확장이 로드 시점에 인터프리터와
+링크되도록 이 sync 에 다음을 지정하세요.
+
+```bash
+RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup' uv sync --python 3.15t --extra torchnative
+```
 
 **2. 모델 서버 실행** (포트 `23100`, 모델은 처음 쓸 때 내려받습니다)
 
