@@ -96,12 +96,13 @@ class OutputParser:
     """
     Splits the engine's raw text stream into content, thinking and tool calls.
 
-    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) leaves
-    the `<think>` block in the content as the model wrote it.
+    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) lets the
+    template's default decide whether the model thinks, and any `<think>` block it writes is returned
+    as `thinking` too, as Ollama does (#270).
     """
 
     def __init__(self, think: Optional[bool]):
-        self.think = think
+        self.think = think is not False
         self.state = "content"
         self.buffer = ""
         self.strip_next = False
@@ -119,8 +120,6 @@ class OutputParser:
                     self.buffer = self.buffer[i + len(tag):]
                     if tag == THINK:
                         self.state = "think"
-                        if self.think is None:
-                            events.append(("content", THINK))
                     else:
                         self.state = "tool"
                     continue
@@ -135,10 +134,7 @@ class OutputParser:
                     self._thinking(events, self.buffer[:i])
                     self.buffer = self.buffer[i + len(end):]
                     self.state = "content"
-                    if self.think is None:
-                        events.append(("content", THINK_END))
-                    else:
-                        self.strip_next = True
+                    self.strip_next = True
                     continue
                 keep = _held_suffix(self.buffer, (THINK_END,))
                 self._thinking(events, self.buffer[:len(self.buffer) - keep])
@@ -173,9 +169,7 @@ class OutputParser:
     def _thinking(self, events, text):
         if not text:
             return
-        if self.think is None:
-            events.append(("content", text))
-        elif self.think:
+        if self.think:
             events.append(("thinking", text))
 
     @staticmethod
