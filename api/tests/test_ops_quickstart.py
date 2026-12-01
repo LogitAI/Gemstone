@@ -206,6 +206,7 @@ INSTALL_FILES = [
     ".github/workflows/test.yml", ".github/workflows/lock-upgrade.yml", ".github/workflows/test-torchnative.yml",
     "README.md", "docs/locale/README_ko.md", "AGENTS.md", "PROJECT.md", "docs/SPEC.md",
     "docs/guide/getting-started.html", "docs/guide/guide-server.html", "api/src/main/engine.py",
+    "docs/release/changelog.md",
 ]
 
 
