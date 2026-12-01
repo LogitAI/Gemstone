@@ -23,7 +23,7 @@ import random
 import threading
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
 
 DEFAULT_QUEUE_TIMEOUT = 300  # seconds a request may wait for the model before it is refused as busy
 
@@ -201,6 +201,10 @@ class Engine:
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
+        first = next(self.model.parameters(), None)
+        logger.info("Loaded %s on device %s (%s, quantization %s, batching %s)", model_id,
+                    first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
+                    quantization or "none", "on" if self._batcher is not None else "off")
 
     @property
     def batching(self) -> bool:
