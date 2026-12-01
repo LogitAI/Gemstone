@@ -5,7 +5,7 @@ description = "This is a open-source multi-platform AI Chat UI written with Comp
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE.md"]
-requires-python = ">=3.13"  # torchnative: free-threaded 3.15t; upstream torch: 3.13 (see #178)
+requires-python = ">=3.13"  # the standard interpreter is free-threaded 3.15t for torchnative and upstream torch (#177, #178)
 dependencies = [
     "uvicorn>=0.34.2",
     "fastapi>=0.115.12",

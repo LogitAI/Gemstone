@@ -46,7 +46,7 @@ chat needs no separate server (planned, [#42](https://github.com/LogitAI/Gemston
 
 ## 🚀 Quick start
 
-You need Git, Python 3.13 (free-threaded 3.15t for torchnative), [uv](https://docs.astral.sh/uv/) and JDK 21. The default model (Qwen 3
+You need Git, free-threaded Python 3.15t (uv installs it), [uv](https://docs.astral.sh/uv/) and JDK 21. The default model (Qwen 3
 0.6B) runs on a CPU.
 
 **1. Clone and install the server**
@@ -54,16 +54,16 @@ You need Git, Python 3.13 (free-threaded 3.15t for torchnative), [uv](https://do
 ```bash
 git clone https://github.com/LogitAI/Gemstone.git
 cd Gemstone
-uv sync --python 3.13 --extra torch   # or --python 3.15t --extra torchnative (not both)
+uv sync --python 3.15t --extra torch   # or --extra torchnative (not both)
 ```
 
-torchnative (0.1.0b11 or newer) ships free-threaded 3.15t wheels for Linux x86_64 / aarch64 and macOS arm64; on Windows use
-`--extra torch`. On 3.15t, `psutil`, `safetensors`, `tokenizers` and `hf-xet` have no free-threaded wheels
-yet, so `uv sync` builds them from source and needs a C compiler and Rust ([#178](https://github.com/LogitAI/Gemstone/issues/178)). On macOS, set this for that
+Both run on free-threaded CPython 3.15t. torch 2.15 ships 3.15t wheels for Linux, macOS arm64 and Windows;
+torchnative (0.1.0b11 or newer) for Linux x86_64 / aarch64 and macOS arm64, so on Windows use `--extra torch`. `psutil`, `safetensors`, `tokenizers` and `hf-xet` have no free-threaded wheels
+yet, so `uv sync` builds them from source and needs a C compiler and Rust ([#178](https://github.com/LogitAI/Gemstone/issues/178)). On macOS, set this for the
 sync so the Rust extensions link against the interpreter at load time:
 
 ```bash
-RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup' uv sync --python 3.15t --extra torchnative
+RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup' uv sync --python 3.15t --extra torch   # or --extra torchnative
 ```
 
 **2. Start the model server** (port `23100`; the model downloads on first use)
@@ -177,7 +177,7 @@ that tracks it. Python tests (a real model included) and the Kotlin network-laye
 | Chat history | ✅ Implemented: saved on the device as plain JSON (not encrypted), deletable per chat or all at once ([#43](https://github.com/LogitAI/Gemstone/issues/43)) |
 | UI tests | ⏳ Planned |
 | Native desktop executable (GraalVM, no JVM) | ⏳ Planned: a Windows x64 build path exists but has not been run |
-| GPU (CUDA) inference | 🟡 Partial: `uv sync --python 3.13 --extra cuda`, `GEMSTONE_DEVICE=cuda`; not yet run on a GPU in CI ([#164](https://github.com/LogitAI/Gemstone/issues/164)) |
+| GPU (CUDA) inference | 🟡 Partial: `uv sync --python 3.15t --extra cuda`, `GEMSTONE_DEVICE=cuda`; not yet run on a GPU in CI ([#164](https://github.com/LogitAI/Gemstone/issues/164)) |
 | 4-bit weights, GGUF | 🟡 Partial: `GEMSTONE_QUANTIZATION=q4_k` on torchnative; GGUF files not yet ([#67](https://github.com/LogitAI/Gemstone/issues/67)) |
 | On-device inference via Python Multiplatform | ⏳ Planned ([#42](https://github.com/LogitAI/Gemstone/issues/42)) |
 | Offline mode, cross-device sync | ⏳ Planned ([#42](https://github.com/LogitAI/Gemstone/issues/42), [#167](https://github.com/LogitAI/Gemstone/issues/167)) |

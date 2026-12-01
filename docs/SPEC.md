@@ -295,9 +295,9 @@ Decided (2026-10-02):
 - The Python requirement is `>=3.13` (torchnative's floor). The standard interpreter is
   free-threaded CPython 3.15t on torchnative (decided 2026-10-17, #177); torchnative ships cp315t
   wheels from 0.1.0b6, and `--extra torchnative` installs its pre-release from PyPI. The upstream
-  PyTorch comparison stays on 3.13, chosen when torch had no 3.15 wheels on macOS (2026-10-17).
-  torch 2.15.0 now ships cp315t wheels for macOS arm64, Linux and Windows (in `uv.lock`), so that
-  reason no longer holds; moving the comparison is open (#178, agent note, not decided). The four
+  PyTorch comparison stayed on 3.13 while torch had no 3.15 wheels on macOS (2026-10-17). torch 2.15.0
+  ships cp315t wheels for macOS arm64, Linux and Windows (in `uv.lock`), and from 2026-12-01 the
+  `torch` and `cuda` extras run on 3.15t as well (team leader, #178). The four
   native dependencies without cp315t wheels (`psutil` as a direct dependency; `safetensors`,
   `tokenizers` and `hf-xet` as transitive dependencies of `transformers` and `huggingface-hub`;
   `hf-xet` was dropped from direct dependencies in #242; `pyyaml` has cp315t wheels from 6.0.4) are
@@ -766,7 +766,7 @@ A model class's own `engine_options` (S1.7) win over both. `GET /api/ps` reports
 model runs: `size_vram` is its `size` when its engine is on `cuda` or `mps` (0 on the CPU), and
 `details.quantization_level` is the format in upper case (`Q4_K`) when it was loaded quantised.
 
-**CUDA (#164; in 1.0, owner 2026-11-21).** `uv sync --python 3.13 --extra cuda` installs PyTorch's
+**CUDA (#164; in 1.0, owner 2026-11-21).** `uv sync --python 3.15t --extra cuda` installs PyTorch's
 CUDA 13.2 wheels from `https://download.pytorch.org/whl/cu132` on Linux and Windows; the extra
 conflicts with `torch` and `torchnative`, and on macOS it resolves to PyPI's torch, which has no
 CUDA. With `GEMSTONE_DEVICE=cuda` the engine, continuous batching and the paged KV cache run on the
@@ -776,7 +776,7 @@ Tests: `api/tests/test_serving_options.py` (parsing, refusals, precedence, that 
 the settings to every engine, the unavailable-device message, and that `uv.lock` resolves the
 `cuda` extra to CUDA wheels), in CI. The GPU check is the owner's manual run, not CI (owner,
 2026-11-21: "그건 내가 테스트 해줄테니까 ci로 안할거야"): on a machine with an NVIDIA GPU,
-`uv sync --locked --python 3.13 --extra cuda`, then
+`uv sync --locked --python 3.15t --extra cuda`, then
 `GEMSTONE_TEST_DEVICE=cuda uv run --extra cuda pytest -m real_model -v`, then the server with
 `GEMSTONE_DEVICE=cuda uv run --extra cuda python -m api run server` and one chat. `partial` until that
 run passes and is recorded on #164.

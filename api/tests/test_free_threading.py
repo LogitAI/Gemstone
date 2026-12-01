@@ -22,6 +22,11 @@ def test_gil_stays_disabled_on_free_threaded_build():
         pytest.skip("GIL build: free-threaded GIL guard applies only to 3.15t")
     import api.src.main.server
     import api.src.main.engine
+    # Every native dependency, so a C extension that lacks Py_mod_gil and turns the GIL back on is caught
+    # on whichever substrate runs the suite (#178): torch or torchnative, the four packages built from
+    # source on 3.15t (tokenizers, safetensors, hf_xet, psutil) and the others.
+    import torch, transformers, tokenizers, safetensors, psutil, yaml, numpy, regex  # noqa: F401
+    import hf_xet  # noqa: F401
     assert not sys._is_gil_enabled()
 
 
