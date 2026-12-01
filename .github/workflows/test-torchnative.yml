@@ -151,8 +151,10 @@ jobs:
             echo
             echo "#### torchnative"
             echo '```'
-            for c in 1 2 4; do
-              uv run --no-sync python benchmarks/batching_throughput.py --concurrency "$c" --tokens 64 --attn sdpa_paged --json "$RUNNER_TEMP/bench-74/torchnative-c${c}.json"
+            for dtype in float32 bfloat16; do  # #280: bfloat16 is what the server loads for SmolLM2
+              for c in 1 2 4; do
+                uv run --no-sync python benchmarks/batching_throughput.py --dtype "$dtype" --concurrency "$c" --tokens 64 --attn sdpa_paged --json "$RUNNER_TEMP/bench-74/torchnative-${dtype}-c${c}.json"
+              done
             done
             echo '```'
             echo
@@ -160,8 +162,10 @@ jobs:
             echo '```'
             uv venv --python 3.15t "$RUNNER_TEMP/upstream-venv"
             UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv sync --locked --python 3.15t --extra torch
-            for c in 1 2 4; do
-              UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv run --no-sync python benchmarks/batching_throughput.py --concurrency "$c" --tokens 64 --attn sdpa_paged --json "$RUNNER_TEMP/bench-74/upstream-c${c}.json"
+            for dtype in float32 bfloat16; do
+              for c in 1 2 4; do
+                UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv run --no-sync python benchmarks/batching_throughput.py --dtype "$dtype" --concurrency "$c" --tokens 64 --attn sdpa_paged --json "$RUNNER_TEMP/bench-74/upstream-${dtype}-c${c}.json"
+              done
             done
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

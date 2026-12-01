@@ -134,3 +134,24 @@ def test_the_dispatch_timer_runs_every_sampling_filter():
     for name, run in filters.items():
         table = load_script().time_operators(run)
         assert table["available"] is True, (name, table)
+
+
+THROUGHPUT = ROOT / "benchmarks" / "batching_throughput.py"
+
+
+def test_both_benchmarks_take_and_name_the_dtype():
+    """ #280: the throughput script built `Engine` without a dtype, so it ran the checkpoint's bfloat16
+    while the breakdown ran float32, and the two disagreed 3x on torchnative. Both name the dtype. """
+    for script in (SCRIPT, THROUGHPUT):
+        completed = subprocess.run([sys.executable, str(script), "--help"], cwd=ROOT, capture_output=True, text=True)
+        assert completed.returncode == 0, completed.stderr
+        assert "--dtype" in completed.stdout, script.name
+        source = script.read_text(encoding="utf-8")
+        assert "dtype={" in source, f"{script.name} prints the dtype it ran"
+
+
+def test_the_measure_run_times_float32_and_bfloat16_on_both_substrates():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow.count("batching_throughput.py --dtype \"$dtype\"") == 2, "torchnative and upstream"
+    assert "for dtype in float32 bfloat16" in workflow

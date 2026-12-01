@@ -436,7 +436,9 @@ where one decode step's time goes, measured in one process as the raw model forw
 operators of one decode step; in the engine the model forward, each logits processor and the
 sampling are timed inside the step as well, one step's logits processing is profiled by
 operator, and the engine runs greedy and with the API's default sampling; method and the first
-run in `serving/engine.md` §7.2). Both run in
+run in `serving/engine.md` §7.2). Both take `--dtype` (default float32) and print it; before #280 the
+throughput script ran the checkpoint's bfloat16 while the breakdown ran float32, and the measure run now times
+the throughput in float32 and bfloat16. Both run in
 `.github/workflows/test-torchnative.yml` with `measure=true`, torchnative and upstream PyTorch on the
 same runner, and their JSON is uploaded as one artifact. Test of the parts that need no model:
 `api/tests/test_benchmarks.py`.
