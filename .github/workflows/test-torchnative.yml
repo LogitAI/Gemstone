@@ -59,11 +59,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
-          # Free-threaded CPython 3.15t is the standard interpreter for torchnative (#177); the
-          # upstream PyTorch comparison (test.yml) stays on 3.13.
+          # Free-threaded CPython 3.15t is the standard interpreter for torchnative (#177) and for
+          # the upstream PyTorch comparison (#178).
           python-version: ${{ inputs.python || '3.15t' }}
           # Some native dependencies have no cp315t wheel yet and are built from source here, and
-          # only here (#178): tokenizers and hf-xet (Rust), psutil and pyyaml (C). uv keeps the
+          # here and in test.yml (#178): tokenizers, safetensors and hf-xet (Rust), psutil (C). uv keeps the
           # wheels it built in its cache, and setup-uv's end-of-job prune keeps exactly those, so a
           # run rebuilds only when pyproject.toml or the interpreter changes. Remove once every one
           # of them ships a cp315t wheel.
@@ -156,10 +156,10 @@ jobs:
             done
             echo '```'
             echo
-            echo "#### upstream PyTorch (3.13, CPU)"
+            echo "#### upstream PyTorch (3.15t, CPU)"
             echo '```'
-            uv venv --python 3.13 "$RUNNER_TEMP/upstream-venv"
-            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv sync --locked --python 3.13 --extra torch
+            uv venv --python 3.15t "$RUNNER_TEMP/upstream-venv"
+            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv sync --locked --python 3.15t --extra torch
             for c in 1 2 4; do
               UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv run --no-sync python benchmarks/batching_throughput.py --concurrency "$c" --tokens 64 --attn sdpa_paged --json "$RUNNER_TEMP/bench-74/upstream-c${c}.json"
             done
@@ -197,8 +197,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bench-74/breakdown"
           if [ ! -x "$RUNNER_TEMP/upstream-venv/bin/python" ]; then
-            uv venv --python 3.13 "$RUNNER_TEMP/upstream-venv"
-            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv sync --locked --python 3.13 --extra torch
+            uv venv --python 3.15t "$RUNNER_TEMP/upstream-venv"
+            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv sync --locked --python 3.15t --extra torch
           fi
           {
             echo "### Batching breakdown (#74): forward / manager / engine"
@@ -212,7 +212,7 @@ jobs:
               uv run --no-sync python benchmarks/batching_breakdown.py --tokens 64 --attn sdpa_paged --round "$round" --json "$RUNNER_TEMP/bench-74/breakdown/torchnative-r${round}.json"
               echo '```'
               echo
-              echo "#### round $round, upstream PyTorch (3.13, CPU)"
+              echo "#### round $round, upstream PyTorch (3.15t, CPU)"
               echo '```'
               UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv run --no-sync python benchmarks/batching_breakdown.py --tokens 64 --attn sdpa_paged --round "$round" --json "$RUNNER_TEMP/bench-74/breakdown/upstream-r${round}.json"
               echo '```'

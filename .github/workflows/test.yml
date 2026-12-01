@@ -42,9 +42,12 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
-          # The upstream PyTorch baseline stays on 3.13; torchnative runs on 3.15t in
-          # test-torchnative.yml (#177).
-          python-version: "3.13"
+          # Upstream PyTorch on free-threaded 3.15t, like torchnative (#178; team leader, 2026-12-01).
+          python-version: "3.15t"
+          # tokenizers, safetensors, hf-xet (Rust) and psutil (C) have no cp315t wheel and build from
+          # source (#178); setup-uv keeps the built wheels in its cache, keyed on uv.lock.
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Cache the Hugging Face model
         uses: actions/cache@v4
@@ -67,10 +70,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: "3.15t"
+          # tokenizers, safetensors, hf-xet (Rust) and psutil (C) have no cp315t wheel and build from
+          # source (#178); setup-uv keeps the built wheels in its cache, keyed on uv.lock.
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install (as in the README)
-        run: uv sync --locked --python 3.13 --extra torch  # the README command, held to uv.lock (#186)
+        run: uv sync --locked --python 3.15t --extra torch  # the README command, held to uv.lock (#186)
 
       - name: Start the server and ask for its version
         run: |
@@ -154,6 +161,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.15t"
+          # tokenizers, safetensors, hf-xet (Rust) and psutil (C) have no cp315t wheel and build from
+          # source (#178); setup-uv keeps the built wheels in its cache, keyed on uv.lock.
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Cache the Hugging Face model
         uses: actions/cache@v4
@@ -279,7 +290,11 @@ jobs:
       # approved by the leader on 2026-11-13 ("#191 Windows CI steps are approved").
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: "3.15t"
+          # tokenizers, safetensors, hf-xet (Rust) and psutil (C) have no cp315t wheel and build from
+          # source (#178); setup-uv keeps the built wheels in its cache, keyed on uv.lock.
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Cache the Hugging Face model
         uses: actions/cache@v4
@@ -288,7 +303,7 @@ jobs:
           key: hf-windows-HuggingFaceTB/SmolLM2-135M-Instruct-v1
 
       - name: Install the server (upstream PyTorch, CPU)
-        run: uv sync --locked --python 3.13 --extra torch  # exactly uv.lock (#186)
+        run: uv sync --locked --python 3.15t --extra torch  # exactly uv.lock (#186)
 
       - name: Fetch SmolLM2-135M-Instruct through the server
         shell: pwsh

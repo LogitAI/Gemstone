@@ -991,7 +991,7 @@ def check_device(device: str) -> None:
         built = getattr(torch.version, "cuda", None)
         why = "no CUDA GPU is visible" if built else "this torch has no CUDA support"
         raise ValueError(f"Device {device!r} is not available: {why}. "
-                         f"Install CUDA torch with `uv sync --python 3.13 --extra cuda` on a machine with an NVIDIA GPU.")
+                         f"Install CUDA torch with `uv sync --python 3.15t --extra cuda` on a machine with an NVIDIA GPU.")
     if kind == "mps":
         mps = getattr(torch.backends, "mps", None)
         if mps is None or not mps.is_available():

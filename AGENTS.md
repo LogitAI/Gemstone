@@ -239,11 +239,12 @@ status, decisions and open questions.
 Gradle and Python are independent toolchains. Neither needs the other to build.
 
 **Python API** (`>=3.13`, managed with `uv`). The standard interpreter is free-threaded CPython 3.15t on
-torchnative. The `torch` extra (upstream PyTorch) stays on 3.13, as CI runs it, because torch has no
-3.15 wheels on macOS. Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
+torchnative (#177) and, from 2026-12-01, for the `torch` and `cuda` extras too (team leader, #178: torch 2.15.0 ships
+cp315t wheels for macOS arm64, Linux and Windows; until then upstream PyTorch stayed on 3.13, chosen 2026-10-17).
+On macOS the Rust dependencies built from source need `RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup'`. Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
 
 ```bash
-uv sync --python 3.13 --extra torch              # upstream PyTorch
+uv sync --python 3.15t --extra torch             # upstream PyTorch
 uv sync --python 3.15t --extra torchnative       # or torchnative (never both): a PyPI pre-release, cp315t wheels from 0.1.0b6
 uv run --extra torch python -m api run server   # serve on 127.0.0.1:23100 (GEMSTONE_HOST=host[:port] overrides)
 uv run --extra torch pytest                     # api/tests without the real-model tests (marker real_model)
