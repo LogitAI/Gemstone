@@ -769,7 +769,7 @@ def _top_p(scores, top_p):
 
 def _min_p(scores, min_p):
     probs = scores.softmax(dim=-1)
-    remove = probs < min_p * probs.max(dim=-1, keepdim=True).values
+    remove = probs < min_p * probs.amax(dim=-1, keepdim=True)  # not .max().values: see #279
     return scores.masked_fill(remove, float("-inf"))
 
 
