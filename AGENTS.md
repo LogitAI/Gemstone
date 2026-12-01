@@ -226,7 +226,7 @@ Gemstone is a multiplatform AI chat system made of two programs that live side b
 | Directory | Language | What it is |
 |---|---|---|
 | `app/` | Kotlin, Compose Multiplatform | The chat client. Targets Android, iOS, desktop (JVM) and web (Wasm). |
-| `api/` | Python 3.13+ (3.15t on torchnative) | The model-serving API: FastAPI + WebSocket server, model wrappers, one transformers-based serving engine (on PyTorch or torchnative), tools. |
+| `api/` | Python 3.13+ (standard interpreter: free-threaded 3.15t) | The model-serving API: FastAPI + WebSocket server, model wrappers, one transformers-based serving engine (on PyTorch or torchnative), tools. |
 
 The client talks to the API over HTTP and a WebSocket. The two are versioned together; a protocol
 change touches both and is specified in `docs/SPEC.md` first (rule 5).
