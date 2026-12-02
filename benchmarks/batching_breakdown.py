@@ -564,6 +564,8 @@ def main():
     parser.add_argument("--warmup-tokens", type=int, default=8, help="length of the discarded warm-up run")
     parser.add_argument("--profile-at", type=int, default=8, help="the decode step run under the operator profilers")
     parser.add_argument("--round", type=int, default=1, help="A/B round, recorded in the JSON (the workflow alternates substrates)")
+    parser.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"],
+                        help="weights and activations of every layer (#280: the equality criteria are for float32)")
     parser.add_argument("--json", type=str, default=None)
     args = parser.parse_args()
     batches = [int(b) for b in args.batches.split(",") if b.strip()]
@@ -573,7 +575,8 @@ def main():
     import transformers
 
     device = TEST_DEVICE
-    print(f"model={TEST_MODEL} tokens={args.tokens} batches={batches} concurrency={args.concurrency} "
+    dtype = getattr(torch, args.dtype)
+    print(f"model={TEST_MODEL} dtype={args.dtype} tokens={args.tokens} batches={batches} concurrency={args.concurrency} "
           f"attn={args.attn} device={device} round={args.round} substrate={substrate()}")
     load_average = None
     try:
@@ -583,7 +586,7 @@ def main():
         pass
 
     tokenizer = AutoTokenizer.from_pretrained(TEST_MODEL, local_files_only=True)
-    model = AutoModelForCausalLM.from_pretrained(TEST_MODEL, local_files_only=True, dtype=torch.float32).to(device).eval()
+    model = AutoModelForCausalLM.from_pretrained(TEST_MODEL, local_files_only=True, dtype=dtype).to(device).eval()
     prompt_ids = encode_prompts(tokenizer, max(batches))
 
     # Layer 1: the raw forward
@@ -622,7 +625,7 @@ def main():
     layers = {}
     for label, sampling in (("engine", None), ("engine_sampled", SAMPLED)):
         engine = layers[label] = measure_engine(
-            args.concurrency, args.tokens, args.attn, torch.float32, device, args.warmup_tokens, args.profile_at,
+            args.concurrency, args.tokens, args.attn, dtype, device, args.warmup_tokens, args.profile_at,
             sampling,
         )
         print(f"{label} c={engine['concurrency']} {engine['sampling']}: {engine['generated_tokens']} tokens in "
@@ -649,7 +652,7 @@ def main():
             "concurrency": args.concurrency,
             "attn": args.attn,
             "device": device,
-            "dtype": "float32",
+            "dtype": args.dtype,
             "round": args.round,
             "python": sys.version,
             "substrate": substrate(),
