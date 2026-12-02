@@ -46,7 +46,7 @@ chat needs no separate server (planned, [#42](https://github.com/LogitAI/Gemston
 
 ## 🚀 Quick start
 
-You need Git, free-threaded Python 3.15t (uv installs it), [uv](https://docs.astral.sh/uv/) and JDK 21. The default model (Qwen 3
+You need Git, free-threaded Python 3.15t (uv installs it), [uv](https://docs.astral.sh/uv/) 0.13.0 or newer (older uv only offers 3.15 pre-releases) and JDK 21. The default model (Qwen 3
 0.6B) runs on a CPU.
 
 **1. Clone and install the server**

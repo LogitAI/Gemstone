@@ -49,7 +49,7 @@ app/                Kotlin Compose Multiplatform 클라이언트 (모듈 :app)
   src/commonMain    UI · 뷰모델 · 네트워크 프로토콜 (모든 타깃 공유)
   src/cioMain       Android · iOS · 데스크톱 공유 Ktor CIO 엔진
   src/*Main         플랫폼 진입점 (android, ios, desktop, wasmJs)
-api/                Python 3.13+ 모델 서빙 서버 (torchnative 는 3.15t)
+api/                Python 3.13+ 모델 서빙 서버 (표준 인터프리터는 free-threaded 3.15t)
   src/main/server.py      FastAPI 엔드포인트
   src/main/settings.py    세션 관리, 로깅
   src/main/registry.py    모델 이름, 상주, 카탈로그

@@ -1,8 +1,8 @@
 # Free-threading checklist (CPython 3.15t)
 
 Concurrency review of the Python API for issue #177. Free-threaded CPython 3.15t (no GIL) is the
-standard interpreter for the torchnative path since 2026-10-17 (#188); the upstream PyTorch
-comparison stays on 3.13. Native wheels are tracked in #178. This file lists every place in `api/src/main/` where state is
+standard interpreter for the torchnative path since 2026-10-17 (#188), and for upstream PyTorch (`torch`, `cuda`
+extras) since 2026-12-01 (team leader, #178). Native wheels are tracked in #178. This file lists every place in `api/src/main/` where state is
 shared between threads or where code leans on the GIL, with a verdict for each. Line numbers are
 from `develop` at b55520e (2026-10-17). Third-party code was read in transformers 5.18.0.
 

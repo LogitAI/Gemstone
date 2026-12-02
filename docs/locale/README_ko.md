@@ -46,7 +46,7 @@ Python 서버로 이루어져 있습니다. 서버의 엔진은 CPU 에서 돌�
 
 ## 🚀 빠른 시작
 
-Git, free-threaded Python 3.15t(uv 가 설치해 줍니다), [uv](https://docs.astral.sh/uv/), JDK 21 이 필요합니다. 기본 모델(Qwen 3 0.6B)은
+Git, free-threaded Python 3.15t(uv 가 설치해 줍니다), [uv](https://docs.astral.sh/uv/) 0.13.0 이상(이전 uv 는 3.15 사전 릴리스만 받습니다), JDK 21 이 필요합니다. 기본 모델(Qwen 3 0.6B)은
 CPU 에서 돕니다.
 
 **1. 저장소를 받고 서버 의존성 설치**
