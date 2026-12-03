@@ -1,0 +1,11 @@
+# Paths under api/src/main that the Android app does not ship (#42). The rest is copied into the app as the
+# package `gemstone_engine` (app/build.gradle.kts, task syncGemstoneEngine). These are the server's HTTP layer
+# and the web client; `inapp.py` and the engine need none of them. api/tests/test_inapp_payload.py reads
+# this file too.
+server.py
+ollama_api.py
+openai_api.py
+leases.py
+static/**
+webpack/**
+**/__pycache__/**
