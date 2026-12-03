@@ -40,6 +40,11 @@ python {
                 implementation("safetensors")
                 implementation("hf-xet")
                 implementation("psutil")
+                // #42 step 2: the engine itself. torchnative has no cp315t Android wheel on PyPI (abi3 only);
+                // a local build is found through -Pgemstone.androidWheels=<dir> (find-links), never committed.
+                implementation("torchnative==0.1.0b11")
+                implementation("transformers==5.23.0")  // the version in uv.lock
+                implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
             }
         }
     }
@@ -51,6 +56,9 @@ python {
             repositories {
                 central {
                     setUrl("https://pypi.org/simple", "https://pypi.org/simple")
+                }
+                providers.gradleProperty("gemstone.androidWheels").orNull?.let { dir ->
+                    local { url = rootProject.file(dir).toURI().toString() }
                 }
                 jit {
                     localRecipes {

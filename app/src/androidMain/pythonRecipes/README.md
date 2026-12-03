@@ -13,6 +13,7 @@ file here. A recipe is `<name>.toml` with the keys of `[tool.ppp.recipes.<name>]
 |---|---|
 | tokenizers, safetensors, hf-xet | none (maturin) |
 | psutil 7.2.2 | `psutil.toml`: its sources reject `sys.platform == "android"`, so the patch makes it use the Linux implementation |
+| numpy 2.5.5 | `numpy.toml`: its Meson build runs a program to detect the long double format, which a cross build cannot; the patch names aarch64 Android's (IEEE binary128, little endian) |
 
 What psutil does at run time on Android (read from the 7.2.2 sources, 2026-11-27; not yet run on a
 device): transformers calls only `psutil.virtual_memory()` (`/proc/meminfo`, `sysinfo(2)`) and
