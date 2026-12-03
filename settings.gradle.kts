@@ -56,7 +56,11 @@ dependencyResolutionManagement {
         // Nothing else may come from there. This branch merges when toolchain 1.0.0 and PMP 3.15.0 are on Maven
         // Central, and this block goes then (owner, 2026-11-22: "배포된 아티팩트로").
         mavenLocal {
-            content { includeGroupAndSubgroups("org.thisisthepy.python") }
+            content {
+                includeGroupAndSubgroups("org.thisisthepy.python")
+                // PMP's runtime (`PythonBootstrap`), unpublished too (#42 device load check)
+                includeModuleByRegex("org\\.thisisthepy", "python-multiplatform(-android)?")
+            }
         }
         maven {
             url = uri("https://jogamp.org/deployment/maven")

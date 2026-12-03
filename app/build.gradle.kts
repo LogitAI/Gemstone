@@ -124,6 +124,7 @@ kotlin {
         }
 
         androidMain.dependencies {
+            implementation(libs.python.multiplatform)  // #42: the on-device interpreter
             api(libs.compose.material3)
             api(libs.compose.ui.tooling.preview)
             api(libs.androidx.activity.compose)
@@ -244,6 +245,8 @@ kotlin {
 }
 
 android {
+    // #42 device load check: the debug manifest lets PMP (minSdk 26) into Gemstone (minSdk 24); see that file
+    sourceSets["debug"].manifest.srcFile("src/androidDebug/AndroidManifest.xml")
     namespace = "io.github.thisisthepy.gemstone"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 

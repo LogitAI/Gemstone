@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- #42 device load check only (debug builds): PMP 3.15.0-alpha03 declares minSdk 26, Gemstone 24.
+     Raising Gemstone's minSdk is the owner's decision; until then the debug APK overrides the check. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-sdk tools:overrideLibrary="python.multiplatform" />
+</manifest>
