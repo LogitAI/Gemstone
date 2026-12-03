@@ -1,4 +1,30 @@
-"""Gemstone's on-device Python (#42). For now only the load check of the engine's native dependencies."""
+"""Gemstone's on-device Python (#42, SPEC S3.1).
+
+The engine is `gemstone_engine`: the app's copy of `api/src/main` without the server-only files
+(`app/src/androidMain/python-engine-excludes.txt`). `configure`, `models` and `chat` are its `inapp` entry
+point. `load_check` and `model_check` are the step 1 and step 3 device checks.
+"""
+
+
+def configure(models_dir=None, **options):
+    """`gemstone_engine.inapp.configure`: the app's model directory, residency limits, threads, device, format."""
+    from gemstone_engine import inapp
+
+    return inapp.configure(models_dir, **options)
+
+
+def models():
+    """The models stored on the device (`gemstone_engine.inapp.models`)."""
+    from gemstone_engine import inapp
+
+    return inapp.models()
+
+
+def chat(model_id, history, message):
+    """The reply's WebSocket frames, ending with `<EOS>` (`gemstone_engine.inapp.chat`)."""
+    from gemstone_engine import inapp
+
+    return inapp.chat(model_id, history, message)
 
 
 def load_check(path: str) -> str:
@@ -27,8 +53,10 @@ def load_check(path: str) -> str:
 
 
 def model_check(path: str, model_id: str = "HuggingFaceTB/SmolLM2-135M-Instruct") -> str:
-    """Download `model_id` into HF_HOME (the app's files directory), load it with transformers on torch and
-    generate a few greedy tokens. Each phase's seconds and the GIL state go to the report at `path`."""
+    """Download `model_id` into HF_HOME (the app's files directory, the one step the engine never does), then
+    configure Gemstone's engine on that directory, list the models and chat through `gemstone_engine.inapp`.
+    Each phase's seconds, the frames and the GIL state go to the report at `path`."""
+    import os
     import sys
     import time
 
@@ -43,25 +71,18 @@ def model_check(path: str, model_id: str = "HuggingFaceTB/SmolLM2-135M-Instruct"
         start = time.perf_counter()
         from huggingface_hub import snapshot_download
 
-        local = snapshot_download(model_id, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
-        note(f"download {time.perf_counter() - start:.1f}s {local}")
+        snapshot_download(model_id, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
+        note(f"download {time.perf_counter() - start:.1f}s")
 
         start = time.perf_counter()
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
-        tokenizer = AutoTokenizer.from_pretrained(local)
-        model = AutoModelForCausalLM.from_pretrained(local, dtype=torch.float32).eval()
-        note(f"load {time.perf_counter() - start:.1f}s params {sum(p.numel() for p in model.parameters())}")
+        configure(os.environ["HF_HOME"], device="cpu")
+        listed = [entry.get("name") or entry.get("hf_id") for entry in models()]
+        note(f"configure {time.perf_counter() - start:.1f}s models {listed}")
 
         start = time.perf_counter()
-        prompt = tokenizer.apply_chat_template([{"role": "user", "content": "What is the capital of France?"}],
-                                               tokenize=False, add_generation_prompt=True)
-        ids = tokenizer(prompt, return_tensors="pt")
-        with torch.no_grad():
-            out = model.generate(**ids, max_new_tokens=12, do_sample=False)
-        text = tokenizer.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True)
-        note(f"generate {time.perf_counter() - start:.1f}s {text!r} gil {sys._is_gil_enabled()}")
+        frames = list(chat(model_id, [], "What is the capital of France?"))
+        note(f"chat {time.perf_counter() - start:.1f}s frames {len(frames)} {''.join(frames)!r} "
+             f"gil {sys._is_gil_enabled()}")
     except BaseException as error:
         import traceback
 

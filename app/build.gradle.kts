@@ -45,7 +45,10 @@ python {
                 implementation("torchnative==0.1.0b11")
                 implementation("transformers==5.23.0")  // the version in uv.lock
                 implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
+                implementation("requests")  // the tool modules import it (api/src/main/utils)
             }
+            // The engine itself: api/src/main as the package `gemstone_engine` (syncGemstoneEngine below).
+            libDirs("build/generated/gemstoneEngine")
         }
     }
     defaultConfig {
@@ -71,6 +74,21 @@ python {
     packaging {
         fileName = "gemstone"
     }
+}
+
+// #42: the app runs the server's own engine code, not a copy kept in the app. api/src/main is copied, without
+// the server-only paths listed in python-engine-excludes.txt, to build/generated/gemstoneEngine/gemstone_engine,
+// which the python { } block bundles as a library directory. api/tests/test_inapp_payload.py checks the same list.
+val syncGemstoneEngine by tasks.registering(Sync::class) {
+    val excludes = file("src/androidMain/python-engine-excludes.txt")
+    inputs.file(excludes)
+    from(rootProject.file("api/src/main")) {
+        exclude(excludes.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") })
+    }
+    into(layout.buildDirectory.dir("generated/gemstoneEngine/gemstone_engine"))
+}
+tasks.matching { it.name.startsWith("buildPython") || it.name.startsWith("typedpythonCheck") }.configureEach {
+    dependsOn(syncGemstoneEngine)
 }
 
 
