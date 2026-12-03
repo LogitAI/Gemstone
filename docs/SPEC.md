@@ -768,7 +768,9 @@ A model class's own `engine_options` (S1.7) win over both. `GET /api/ps` reports
 model runs: `size_vram` is its `size` when its engine is on `cuda` or `mps` (0 on the CPU), and
 `details.quantization_level` is the format in upper case (`Q4_K`) when it was loaded quantised. Every load logs
 one INFO line on `gemstone.engine` naming the model, the device its weights are on, the dtype, the
-quantization and whether batching is on (#282).
+quantization and whether batching is on (#282), then the load's total seconds and the seconds of each
+phase: importing torch and transformers, the tokenizer, reading the weights, the move to the device (which
+creates the CUDA context on a first CUDA load) and setting up batching (#284).
 
 **CUDA (#164; in 1.0, owner 2026-11-21).** `uv sync --python 3.15t --extra cuda` installs PyTorch's
 CUDA 13.2 wheels from `https://download.pytorch.org/whl/cu132` on Linux and Windows; the extra
