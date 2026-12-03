@@ -245,8 +245,6 @@ kotlin {
 }
 
 android {
-    // #42 device load check: the debug manifest lets PMP (minSdk 26) into Gemstone (minSdk 24); see that file
-    sourceSets["debug"].manifest.srcFile("src/androidDebug/AndroidManifest.xml")
     namespace = "io.github.thisisthepy.gemstone"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
