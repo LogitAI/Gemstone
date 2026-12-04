@@ -588,10 +588,9 @@ jobs:
         run: ./gradlew :packpack:installCliDist --console=plain
 
       - name: Build the wheels with ppp
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
-          tools/ppp-cp315t/build.sh .cache/pypackpack/packpack/build/install/pypackpack/bin/pypackpack \
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash tools/ppp-cp315t/build.sh .cache/pypackpack/packpack/build/install/pypackpack/bin/pypackpack \
             "${{ matrix.target }}" "$RUNNER_TEMP/ppp-wheels" && rc=0 || rc=$?
           cat "$RUNNER_TEMP/ppp-wheels/report.md" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
