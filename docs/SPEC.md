@@ -295,11 +295,13 @@ Decided (2026-10-02):
 - The Python requirement is `>=3.13` (torchnative's floor). The standard interpreter is
   free-threaded CPython 3.15t on torchnative (decided 2026-10-17, #177); torchnative ships cp315t
   wheels from 0.1.0b6, and `--extra torchnative` installs its pre-release from PyPI. The upstream
-  PyTorch comparison stays on 3.13, because torch has no 3.15 wheels on macOS. The five native
-  dependencies without cp315t wheels (`psutil` as a direct dependency; `pyyaml`, `safetensors`,
+  PyTorch comparison stayed on 3.13 while torch had no 3.15 wheels on macOS (2026-10-17). torch 2.15.0
+  ships cp315t wheels for macOS arm64, Linux and Windows (in `uv.lock`), and from 2026-12-01 the
+  `torch` and `cuda` extras run on 3.15t as well (team leader, #178). The four
+  native dependencies without cp315t wheels (`psutil` as a direct dependency; `safetensors`,
   `tokenizers` and `hf-xet` as transitive dependencies of `transformers` and `huggingface-hub`;
-  `hf-xet` was dropped from direct dependencies in #242) are tracked in #178, and only
-  `test-torchnative.yml` builds them from source and caches the built wheels.
+  `hf-xet` was dropped from direct dependencies in #242; `pyyaml` has cp315t wheels from 6.0.4) are
+  tracked in #178, and only `test-torchnative.yml` builds them from source and caches the built wheels.
 - vLLM is not a dependency: a consequence of the torchnative decision, because vLLM assumes the
   CUDA PyTorch runtime and cannot run on torchnative.
 
@@ -434,7 +436,9 @@ where one decode step's time goes, measured in one process as the raw model forw
 operators of one decode step; in the engine the model forward, each logits processor and the
 sampling are timed inside the step as well, one step's logits processing is profiled by
 operator, and the engine runs greedy and with the API's default sampling; method and the first
-run in `serving/engine.md` §7.2). Both run in
+run in `serving/engine.md` §7.2). Both take `--dtype` (default float32) and print it; before #280 the
+throughput script ran the checkpoint's bfloat16 while the breakdown ran float32, and the measure run now times
+the throughput in float32 and bfloat16. Both run in
 `.github/workflows/test-torchnative.yml` with `measure=true`, torchnative and upstream PyTorch on the
 same runner, and their JSON is uploaded as one artifact. Test of the parts that need no model:
 `api/tests/test_benchmarks.py`.
@@ -449,6 +453,12 @@ Unverified:
   CI saw a greedy reply diverge at a step where both candidates scored exactly 21.375. The
   equality criteria are therefore stated for float32; upstream PyTorch is not self-consistent in
   bfloat16 either.
+  On macOS arm64 even float32 is not batch-invariant: `F.linear` rows differ by 1e-5 to 2e-4 with the
+  batch size (upstream torch 2.15 and torchnative 0.1.0b11 alike), and the float32 `lm_head` of a q8_0
+  model flips a near-tie token, so `test_q8_0_concurrent_greedy_requests_equal_sequential` fails there.
+  S1.11 is kept (team leader decision, 2026-11-30); the fix is a batch-invariant arm64 decode GEMM in
+  torchnative ([thisisthepy/torchnative#464](https://github.com/thisisthepy/torchnative/issues/464)),
+  and the test stays red until it ships.
 - torchnative: `test_batching.py` passes on torchnative 0.1.0b10 and 0.1.0b11 (runs 44828289290,
   44877496387); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
 - Prefix sharing in continuous batching (`allow_block_sharing`) stays off, so that stateless
@@ -465,7 +475,9 @@ per token in use, not per maximum context. Part of S1.11.
 Implemented (#64), `api/src/main/engine.py`: batched requests run on transformers'
 `PagedAttentionCache` with `paged|sdpa` attention (`Engine(attn_implementation="sdpa_paged")`,
 the default) or `paged|eager` (`"eager_paged"`). From transformers 5.19 `paged|sdpa` is plain
-`sdpa` (transformers drops the prefix and serves the paged cache with it); the engine takes the
+`sdpa` (transformers drops the prefix and serves the paged cache with it), and 5.23 deprecates the
+prefixed name with a FutureWarning, so the engine requests plain `sdpa` and requires
+transformers >= 5.19 (#164 device run, 2026-11-30); pytest turns that warning into an error. The engine takes the
 implementation transformers settles on when it is the prefixless name of the requested one (#184,
 `api/tests/test_attention_switch.py`). Both are plain torch ops (gather, matmul or
 `scaled_dot_product_attention`, softmax). The cache holds `kv_cache_tokens` tokens (default 8192)
@@ -642,8 +654,10 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
 - **Thinking (#118).** `think: false` passes `enable_thinking=False` to the chat template, so a
   Qwen3-style model skips its reasoning, and drops any `<think>` block from the reply; `think: true`
   (or a level string such as `"high"`) passes `enable_thinking=True` and returns the block as
-  `message.thinking`; unset passes nothing: the template's default applies (Qwen3 thinks) and the
-  `<think>` block stays in `content` as the model wrote it. `/api/chat` and `/api/generate` behave alike.
+  `message.thinking`; unset passes nothing: the template's default applies (Qwen3 thinks), and a
+  `<think>` block the model writes is returned as `message.thinking` (`thinking` on `/api/generate`),
+  never in `content`, as Ollama does ("The reasoning output and answer use separate fields",
+  docs.ollama.com/capabilities/thinking; #270). `/api/chat` and `/api/generate` behave alike.
 - **Options.** `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `repeat_penalty` and `seed`
   go to the engine unchanged; `num_predict` becomes `max_new_tokens` (unset or ≤ 0 means up to the
   context length); `stop` cuts the output at the first stop string and stops generation (best
@@ -752,9 +766,13 @@ Two server settings apply to every engine the registry loads (S1.14), from the e
 
 A model class's own `engine_options` (S1.7) win over both. `GET /api/ps` reports where each resident
 model runs: `size_vram` is its `size` when its engine is on `cuda` or `mps` (0 on the CPU), and
-`details.quantization_level` is the format in upper case (`Q4_K`) when it was loaded quantised.
+`details.quantization_level` is the format in upper case (`Q4_K`) when it was loaded quantised. Every load logs
+one INFO line on `gemstone.engine` naming the model, the device its weights are on, the dtype, the
+quantization and whether batching is on (#282), then the load's total seconds and the seconds of each
+phase: importing torch and transformers, the tokenizer, reading the weights, the move to the device (which
+creates the CUDA context on a first CUDA load) and setting up batching (#284).
 
-**CUDA (#164; in 1.0, owner 2026-11-21).** `uv sync --python 3.13 --extra cuda` installs PyTorch's
+**CUDA (#164; in 1.0, owner 2026-11-21).** `uv sync --python 3.15t --extra cuda` installs PyTorch's
 CUDA 13.2 wheels from `https://download.pytorch.org/whl/cu132` on Linux and Windows; the extra
 conflicts with `torch` and `torchnative`, and on macOS it resolves to PyPI's torch, which has no
 CUDA. With `GEMSTONE_DEVICE=cuda` the engine, continuous batching and the paged KV cache run on the
@@ -764,7 +782,7 @@ Tests: `api/tests/test_serving_options.py` (parsing, refusals, precedence, that 
 the settings to every engine, the unavailable-device message, and that `uv.lock` resolves the
 `cuda` extra to CUDA wheels), in CI. The GPU check is the owner's manual run, not CI (owner,
 2026-11-21: "그건 내가 테스트 해줄테니까 ci로 안할거야"): on a machine with an NVIDIA GPU,
-`uv sync --locked --python 3.13 --extra cuda`, then
+`uv sync --locked --python 3.15t --extra cuda`, then
 `GEMSTONE_TEST_DEVICE=cuda uv run --extra cuda pytest -m real_model -v`, then the server with
 `GEMSTONE_DEVICE=cuda uv run --extra cuda python -m api run server` and one chat. `partial` until that
 run passes and is recorded on #164.
@@ -998,7 +1016,9 @@ the target, not the current code.
 
 Android declares `en` and `ko` locales, but only English strings exist. The reasoning status line
 above a reply ("Thinking for 3 s...", "Thought for 3 s", "Waiting for the reply...") was hard-coded in
-Korean and is now an English string resource like the rest (#261). Which languages are in scope is
+Korean and is now an English string resource like the rest (#261). "Waiting for the reply..." shows only while
+the reply streams; a finished reply that never reasoned has no status line, one that did shows "Thought for N s"
+(#288; leader, 2026-12-04). Which languages are in scope is
 "Outside intent" question 4. Test: `app/src/desktopTest/kotlin/gemstone/framework/ui/ReasoningStatusTest.kt`.
 
 ### S2.10 Notifications: `implemented` · G4, G5

@@ -115,3 +115,43 @@ def test_engine_phases_drop_the_profiled_step_and_summarize_each_series():
     unprofiled = load_script().engine_phases(timings, by_processor, profiled_step=None)
     assert unprofiled["step_forward"]["repetitions"] == 4
     assert unprofiled["profiled_at_step"] is None
+
+
+def test_the_dispatch_timer_runs_every_sampling_filter():
+    """ #279: under a dispatch mode torchnative 0.1.0b11 returns `max`, `sort` and `topk` results as a
+    plain tuple, without `.values`; the sampling filters must not depend on the named result. """
+    import torch
+
+    from api.src.main.engine import _min_p, _top_k, _top_p, _typical_p
+
+    scores = torch.randn(2, 50)
+    filters = {
+        "top_k": lambda: _top_k(scores, torch.tensor([[5], [0]])),
+        "top_p": lambda: _top_p(scores, torch.tensor([[0.9], [1.0]])),
+        "min_p": lambda: _min_p(scores, torch.tensor([[0.05], [0.0]])),
+        "typical_p": lambda: _typical_p(scores, torch.tensor([[0.9], [1.0]])),
+    }
+    for name, run in filters.items():
+        table = load_script().time_operators(run)
+        assert table["available"] is True, (name, table)
+
+
+THROUGHPUT = ROOT / "benchmarks" / "batching_throughput.py"
+
+
+def test_both_benchmarks_take_and_name_the_dtype():
+    """ #280: the throughput script built `Engine` without a dtype, so it ran the checkpoint's bfloat16
+    while the breakdown ran float32, and the two disagreed 3x on torchnative. Both name the dtype. """
+    for script in (SCRIPT, THROUGHPUT):
+        completed = subprocess.run([sys.executable, str(script), "--help"], cwd=ROOT, capture_output=True, text=True)
+        assert completed.returncode == 0, completed.stderr
+        assert "--dtype" in completed.stdout, script.name
+        source = script.read_text(encoding="utf-8")
+        assert "dtype={" in source, f"{script.name} prints the dtype it ran"
+
+
+def test_the_measure_run_times_float32_and_bfloat16_on_both_substrates():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow.count("batching_throughput.py --dtype \"$dtype\"") == 2, "torchnative and upstream"
+    assert "for dtype in float32 bfloat16" in workflow

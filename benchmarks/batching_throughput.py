@@ -1,10 +1,11 @@
 """
 Throughput of the serving engine with 1 versus N concurrent requests (SPEC S1.12).
 
-    uv run --extra torch python benchmarks/batching_throughput.py [--concurrency 4] [--tokens 64]
+    uv run --extra torch python benchmarks/batching_throughput.py [--concurrency 4] [--tokens 64] [--dtype float32]
 
 Loads the test model (`GEMSTONE_TEST_MODEL`, default SmolLM2-135M) from the local Hugging Face
-cache only, runs a greedy warm-up, then measures generated tokens per second:
+cache only, in `--dtype` (default float32, as `batching_breakdown.py`; `auto` is the checkpoint's dtype,
+what the server loads, bfloat16 for SmolLM2, #280), runs a greedy warm-up, then measures generated tokens per second:
 
 - `sequential`: the N prompts one after another (what concurrent callers got before batching);
 - `batched`:    the N prompts at once, on N threads, served by continuous batching;
@@ -67,6 +68,7 @@ def main():
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--tokens", type=int, default=64)
     parser.add_argument("--attn", default="sdpa_paged", choices=["sdpa_paged", "eager_paged"])
+    parser.add_argument("--dtype", default="float32", choices=["float32", "bfloat16", "auto"])
     parser.add_argument("--json", type=str, default=None)
     args = parser.parse_args()
 
@@ -83,7 +85,7 @@ def main():
     from api.src.main.engine import Engine
 
     prompts = (PROMPTS * ((args.concurrency // len(PROMPTS)) + 1))[: args.concurrency]
-    print(f"model={TEST_MODEL} concurrency={args.concurrency} tokens={args.tokens} attn={args.attn}")
+    print(f"model={TEST_MODEL} dtype={args.dtype} concurrency={args.concurrency} tokens={args.tokens} attn={args.attn}")
     try:
         print(f"load average: {os.getloadavg()}")
     except OSError:
@@ -97,7 +99,7 @@ def main():
     ]:
         engine = Engine(
             TEST_MODEL, chat_template=CHAT_TEMPLATE, local_files_only=True, batching=batching,
-            attn_implementation=args.attn,
+            attn_implementation=args.attn, dtype=None if args.dtype == "auto" else args.dtype,
         )
         if batching and not engine.batching:
             print(f"batching unavailable: {engine.batching_unavailable}")
@@ -120,6 +122,7 @@ def main():
             "concurrency": args.concurrency,
             "tokens": args.tokens,
             "attn": args.attn,
+            "dtype": args.dtype,
             "python": sys.version,
             "substrate": sub_ver,
             "gil_enabled": getattr(sys, '_is_gil_enabled', lambda: True)(),

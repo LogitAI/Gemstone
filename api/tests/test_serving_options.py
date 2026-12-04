@@ -55,7 +55,7 @@ def test_an_unavailable_device_names_what_to_install():
     if torch.cuda.is_available():
         check_device("cuda")
     else:
-        with pytest.raises(ValueError, match=r"uv sync --python 3\.13 --extra cuda"):
+        with pytest.raises(ValueError, match=r"uv sync --python 3\.15t --extra cuda"):
             check_device("cuda")
     mps = getattr(torch.backends, "mps", None)
     if mps is not None and mps.is_available():

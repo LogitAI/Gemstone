@@ -226,7 +226,7 @@ Gemstone is a multiplatform AI chat system made of two programs that live side b
 | Directory | Language | What it is |
 |---|---|---|
 | `app/` | Kotlin, Compose Multiplatform | The chat client. Targets Android, iOS, desktop (JVM) and web (Wasm). |
-| `api/` | Python 3.13+ (3.15t on torchnative) | The model-serving API: FastAPI + WebSocket server, model wrappers, one transformers-based serving engine (on PyTorch or torchnative), tools. |
+| `api/` | Python 3.13+ (standard interpreter: free-threaded 3.15t) | The model-serving API: FastAPI + WebSocket server, model wrappers, one transformers-based serving engine (on PyTorch or torchnative), tools. |
 
 The client talks to the API over HTTP and a WebSocket. The two are versioned together; a protocol
 change touches both and is specified in `docs/SPEC.md` first (rule 5).
@@ -239,11 +239,12 @@ status, decisions and open questions.
 Gradle and Python are independent toolchains. Neither needs the other to build.
 
 **Python API** (`>=3.13`, managed with `uv`). The standard interpreter is free-threaded CPython 3.15t on
-torchnative. The `torch` extra (upstream PyTorch) stays on 3.13, as CI runs it, because torch has no
-3.15 wheels on macOS. Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
+torchnative (#177) and, from 2026-12-01, for the `torch` and `cuda` extras too (team leader, #178: torch 2.15.0 ships
+cp315t wheels for macOS arm64, Linux and Windows; until then upstream PyTorch stayed on 3.13, chosen 2026-10-17).
+On macOS the Rust dependencies built from source need `RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup'`. Pass `--python` when you sync; uv otherwise picks the newest interpreter it finds:
 
 ```bash
-uv sync --python 3.13 --extra torch              # upstream PyTorch
+uv sync --python 3.15t --extra torch             # upstream PyTorch
 uv sync --python 3.15t --extra torchnative       # or torchnative (never both): a PyPI pre-release, cp315t wheels from 0.1.0b6
 uv run --extra torch python -m api run server   # serve on 127.0.0.1:23100 (GEMSTONE_HOST=host[:port] overrides)
 uv run --extra torch pytest                     # api/tests without the real-model tests (marker real_model)
@@ -294,10 +295,11 @@ at: Gradle 8.13 cannot configure this build on JDK 25. A JDK 21 must be installe
 Verification follows rule 8: redirect Gradle output to a file and read `$?`; run each target's test
 task as its own invocation; delete `app/build/test-results/` before counting.
 
-CI runs the Python tests, the quick-start check, `:app:desktopTest`, `:app:testDebugUnitTest` and `:app:compileKotlinWasmJs`,
+CI runs the Python tests, the quick-start check, `:app:desktopTest`, `:app:testDebugUnitTest`, `:app:compileKotlinWasmJs` and `:app:compileKotlinIosSimulatorArm64`, the Python tests again on torchnative 3.15t on macOS arm64,
 and the web bundle check on demand (`workflow_dispatch`, owner policy 2026-11-14, #239/#240), not on
-push, schedule or pull requests (#175). They are the jobs `pytest`, `quickstart`, `gradle`, `web-bundle` and `native-desktop` of
-`.github/workflows/test.yml`. `native-desktop` (windows-latest; owner approval 2026-11-13, #191) builds
+push, schedule or pull requests (#175). They are the jobs `pytest`, `quickstart`, `gradle`, `ios`, `pytest-macos-315t`, `web-bundle` and `native-desktop` of
+`.github/workflows/test.yml`. `ios` (macos-latest, a standard free runner; compile only, no simulator or device run;
+owner approval relayed by the team leader 2026-11-30, #268). `native-desktop` (windows-latest; owner approval 2026-11-13, #191) builds
 `:app:packageNativeImage` (through compose-multiplatform-extended's plugin) and checks that the executable opens its window, takes input and streams a chat reply (SmolLM2-135M-Instruct). A red `develop` is fixed forward by its own pull request. Test workflows are named `test.yml`, or
 `test-<target>.yml` only when their triggers or environment differ (`test-torchnative.yml`).
 
@@ -310,7 +312,7 @@ assets live in `api/src/main/static/` and `api/src/main/webpack/`, not in a test
 tests in `app/src/commonTest/kotlin/gemstone/framework/network/` cover the network layer
 (`ServerAddressTest`, `ModelCatalogTest`, `ChatCloseEventTest`); `app/src/desktopTest/` holds the Compose UI
 tests of the screens (`LayoutTest`, `ReasoningStatusTest`, `ChatInputCursorTest`, `MessageSelectionTest`) and
-`InAppChatTest`; `app/src/androidUnitTest/` holds `AndroidInAppChatTest` (Robolectric).
+`InAppChatTest`; `app/src/androidUnitTest/` holds `AndroidInAppChatTest` and `AndroidSideScreenTest` (Robolectric).
 `ComposeAppCommonTest.kt` asserts `1 + 2 == 3`; do not report it as coverage. New behaviour starts
 with a real failing test (rule 5).
 

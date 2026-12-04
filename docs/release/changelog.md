@@ -20,8 +20,9 @@ against earlier `develop` builds.
   (`GEMSTONE_API_KEY`).
 - **The chat client** for desktop (JVM, and a GraalVM native executable on Windows x64), Android and the
   web (served by the API at `/`); iOS is partial (the Xcode project builds for the simulator).
-- **Install**: `uv sync --locked`, with `--python 3.13 --extra torch` or `--python 3.15t --extra torchnative`.
-  On 3.15t, `psutil`, `safetensors`, `tokenizers` and `hf-xet` are built from source (C compiler and Rust,
+- **Install**: `uv sync --locked --python 3.15t`, with `--extra torch` or `--extra torchnative`: both run on
+  free-threaded 3.15t. `psutil`, `safetensors`, `tokenizers` and `hf-xet` are built from source (C compiler and
+  Rust; on macOS with `RUSTFLAGS='-C link-arg=-undefined -C link-arg=dynamic_lookup'`,
   [#178](https://github.com/LogitAI/Gemstone/issues/178)).
 - **Checked** by the two test workflows on the release commit: upstream PyTorch with every client job, and
   torchnative on 3.15t from the lock file, including the start command.
@@ -42,6 +43,10 @@ Cross-device sync ([#167](https://github.com/LogitAI/Gemstone/issues/167)) and a
   arguments, runs with batching off, or asks for more tokens than the KV cache holds) returns
   different text than the same seed returned on `develop` before #182. Seeded batched requests are unchanged.
 
+- **Ollama API: with `think` unset, a `<think>` block is returned as `thinking`**, never inside `content`,
+  as Ollama does ([#270](https://github.com/LogitAI/Gemstone/issues/270)). Before, it stayed in `content` as
+  the model wrote it.
+
 ### Fixed
 
 - Two simultaneous deletes of one session returned 500 instead of 404, and an expiry sweep could
@@ -49,7 +54,7 @@ Cross-device sync ([#167](https://github.com/LogitAI/Gemstone/issues/167)) and a
 
 ### Added
 
-- **`GEMSTONE_DEVICE` and a `cuda` extra.** `uv sync --python 3.13 --extra cuda` installs PyTorch's
+- **`GEMSTONE_DEVICE` and a `cuda` extra.** `uv sync --python 3.15t --extra cuda` installs PyTorch's
   CUDA 13.2 wheels on Linux and Windows, and `GEMSTONE_DEVICE=cuda` (or `cuda:<n>`, `mps`) puts every
   model on that device; `GET /api/ps` reports `size_vram` for it ([#164](https://github.com/LogitAI/Gemstone/issues/164)).
 - **`GEMSTONE_QUANTIZATION`.** On torchnative, every model loads in the named format, `q4_k` for 4-bit

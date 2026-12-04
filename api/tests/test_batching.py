@@ -212,3 +212,27 @@ def test_cancel_and_close_remove_only_their_own_request(engine):
     assert "".join(kept) == expected
     # The engine still serves requests afterwards.
     assert generate(engine, PROMPTS[1], max_new_tokens=32) == expected
+
+
+def test_batched_decode_runs_on_plain_sdpa(engine, monkeypatch):
+    """
+    #74: the batch's attention reaches torchnative's decode SDPA kernel only through
+    `F.scaled_dot_product_attention` under the plain `sdpa` name. A transformers upgrade that
+    reroutes the default (`sdpa_paged`) elsewhere fails here.
+    """
+    import torch.nn.functional as F
+
+    assert engine.batching
+    model = engine.model
+    original = F.scaled_dot_product_attention
+    calls = []
+
+    def counting(q, k, v, *args, **kwargs):
+        calls.append((q.dim(), k.dim(), v.dim(), model.config._attn_implementation))
+        return original(q, k, v, *args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", counting)
+    run_concurrently(engine, [(PROMPTS[0], {}), (PROMPTS[1], {})])
+
+    assert calls, "the batched decode never called F.scaled_dot_product_attention"
+    assert all(c == (4, 4, 4, "sdpa") for c in calls), set(calls)

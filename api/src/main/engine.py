@@ -5,7 +5,7 @@ It uses only the public `torch` / `transformers` API, so it runs on whatever `im
 resolves to: upstream PyTorch, or torchnative, which replaces `import torch` on device.
 
 Concurrent requests are served by continuous batching (S1.12) on a paged KV cache (S1.13):
-transformers' `ContinuousBatchingManager` with the `paged|sdpa` (default) or `paged|eager`
+transformers' `ContinuousBatchingManager` with `sdpa` (default; formerly `paged|sdpa`) or `paged|eager`
 attention, both plain torch ops. Sampling is done per request by Gemstone's own logits
 processors (`_SAMPLERS` below), so temperature / top-k / top-p / min-p / seed are per request and a
 seeded sample does not depend on which other requests share the batch.
@@ -21,9 +21,10 @@ import os
 import queue
 import random
 import threading
+import time
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
 
 DEFAULT_QUEUE_TIMEOUT = 300  # seconds a request may wait for the model before it is refused as busy
 
@@ -47,9 +48,11 @@ def queue_timeout_default() -> float:
         raise ValueError(f"GEMSTONE_QUEUE_TIMEOUT: {e}") from e
 
 # Attention implementations of the batched path. Both are plain torch ops (gather + SDPA, or
-# gather + matmul/softmax), so they are the ones torchnative can run.
+# gather + matmul/softmax), so they are the ones torchnative can run. From transformers 5.19 the
+# manager runs SDPA paged under the plain `sdpa` name; `paged|sdpa` is deprecated (a FutureWarning
+# in 5.23, removed after it). `paged|eager` keeps its prefix.
 PAGED_ATTENTION = {
-    "sdpa_paged": "paged|sdpa",
+    "sdpa_paged": "sdpa",
     "eager_paged": "paged|eager",
 }
 
@@ -152,9 +155,11 @@ class Engine:
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
         """
+        phases = _PhaseTimer()
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         check_device(device)
+        phases.mark("import")
         hub_kwargs = dict(revision=revision, cache_dir=cache_dir, local_files_only=local_files_only)
         model_kwargs = dict(hub_kwargs)
         if dtype is not None:
@@ -164,9 +169,13 @@ class Engine:
 
         self.model_id = model_id
         raw_tokenizer = AutoTokenizer.from_pretrained(model_id, **hub_kwargs)
+        phases.mark("tokenizer")
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs).to(device).eval()
+        model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+        phases.mark("weights")
+        self.model = model.to(device).eval()
+        phases.mark(f"to {device}")
         self.device = device
         self.quantization = quantization
         self.chat_template = chat_template
@@ -195,10 +204,16 @@ class Engine:
                 self.batching_unavailable = str(e)
                 logger.warning("Continuous batching is off for %s: %s", model_id, e)
 
+        phases.mark("batching")
+
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
+        first = next(self.model.parameters(), None)
+        logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
+                    first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
+                    quantization or "none", "on" if self._batcher is not None else "off", phases)
 
     @property
     def batching(self) -> bool:
@@ -546,8 +561,7 @@ class _Batcher:
         try:
             switched = model.config._attn_implementation
             if switched != self._paged and switched == self._paged.split("|", 1)[1]:
-                # transformers 5.19+ runs continuous batching on the plain implementation and drops
-                # the `paged|` prefix (all but `paged|eager`; the prefix goes away in 5.23): use it
+                # a model whose config rewrites a `paged|` name to the plain one: use what it chose
                 self._paged = switched
             if switched != self._paged:
                 raise _BatchingUnavailable(f"{type(model).__name__} cannot switch to {self._paged} attention.")
@@ -768,7 +782,7 @@ def _top_p(scores, top_p):
 
 def _min_p(scores, min_p):
     probs = scores.softmax(dim=-1)
-    remove = probs < min_p * probs.max(dim=-1, keepdim=True).values
+    remove = probs < min_p * probs.amax(dim=-1, keepdim=True)  # not .max().values: see #279
     return scores.masked_fill(remove, float("-inf"))
 
 
@@ -978,6 +992,24 @@ class _LazySamplers:
 _SAMPLERS = _LazySamplers()
 
 
+class _PhaseTimer:
+    """ Seconds spent in each phase of a load, for the load log line (#284). """
+
+    def __init__(self):
+        self._start = self._last = time.perf_counter()
+        self._phases: list[tuple[str, float]] = []
+
+    def mark(self, name: str) -> None:
+        """ Close the phase `name`, which ran since the previous mark. """
+        now = time.perf_counter()
+        self._phases.append((name, now - self._last))
+        self._last = now
+
+    def __str__(self) -> str:
+        parts = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in self._phases)
+        return f"in {self._last - self._start:.1f}s: {parts}"
+
+
 def check_device(device: str) -> None:
     """
     Refuse a device the installed torch cannot use, before any weights load (SPEC S1.17), naming the
@@ -990,7 +1022,7 @@ def check_device(device: str) -> None:
         built = getattr(torch.version, "cuda", None)
         why = "no CUDA GPU is visible" if built else "this torch has no CUDA support"
         raise ValueError(f"Device {device!r} is not available: {why}. "
-                         f"Install CUDA torch with `uv sync --python 3.13 --extra cuda` on a machine with an NVIDIA GPU.")
+                         f"Install CUDA torch with `uv sync --python 3.15t --extra cuda` on a machine with an NVIDIA GPU.")
     if kind == "mps":
         mps = getattr(torch.backends, "mps", None)
         if mps is None or not mps.is_available():
