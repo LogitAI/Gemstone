@@ -119,7 +119,7 @@ fun SideScreen(
                 }
             }
             for (modelInfo in listOf(allEntry) + AIModelViewModel.availableAIModels) {
-                item(modelInfo) {
+                item(key = modelInfo.id) {  // an Android lazy-list key must fit in a Bundle (#286)
                     if (modelInfo.id == AIModelViewModel.selectedAIModel) {
                         PrimaryFluxButton(
                             onClick = { select(modelInfo) },

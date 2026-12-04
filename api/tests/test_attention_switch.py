@@ -47,5 +47,23 @@ def test_batching_accepts_a_transformers_that_drops_the_paged_prefix():
 
 def test_batching_keeps_the_paged_name_where_transformers_keeps_it():
     model = FakeModel(drop_prefix=False)
-    assert batcher(model)._paged == "paged|sdpa"
     assert batcher(model, "eager_paged")._paged == "paged|eager"
+
+
+def test_sdpa_paged_asks_for_plain_sdpa():
+    """ `paged|sdpa` is deprecated (FutureWarning in transformers 5.23, removed after it). """
+    requested = []
+    model = FakeModel(drop_prefix=False)
+    model.set_attn_implementation = lambda name: (requested.append(name), setattr(model.config, "_attn_implementation", name))
+    assert batcher(model)._paged == "sdpa"
+    assert "paged|sdpa" not in requested
+
+
+def test_default_batch_attention_is_plain_sdpa():
+    """ #74: the default batch attention maps to plain `sdpa`, the path torchnative's SDPA kernel sees. """
+    import inspect
+    from api.src.main.engine import PAGED_ATTENTION, Engine
+
+    default = inspect.signature(Engine.__init__).parameters["attn_implementation"].default
+    assert default == "sdpa_paged"
+    assert PAGED_ATTENTION[default] == "sdpa"
