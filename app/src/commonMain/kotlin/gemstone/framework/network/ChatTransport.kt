@@ -63,6 +63,25 @@ object ChatTransports {
         set(value) {
             _active.value = value
         }
+
+    /**
+     * The platform's in-app transport, or null when it has none (SPEC S3.1). Android sets it once the
+     * on-device interpreter is up; [selectFor] calls it when the address is empty.
+     */
+    var inAppFactory: (() -> ChatTransport)? = null
+
+    /**
+     * Picks the transport for the saved server address [addressText] (S2.7): empty means the in-app
+     * transport when [inAppFactory] is set, otherwise the server. An in-app transport already active is kept.
+     */
+    fun selectFor(addressText: String) {
+        val factory = inAppFactory
+        active = when {
+            addressText.isNotEmpty() || factory == null -> server
+            active !== server -> active
+            else -> factory()
+        }
+    }
 }
 
 

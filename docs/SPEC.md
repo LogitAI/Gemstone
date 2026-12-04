@@ -1029,6 +1029,13 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   it when it changes. An `InAppEngine` lists the models stored on the device and streams a reply in
   the server's WebSocket protocol (text chunks, `<think>`, `</think>`, `<tool_call>...</tool_call>`,
   `<EOS>`), which `ChatStreamDecoder` turns into the same chat events for both transports.
+- **Choosing the transport (implemented; agent proposal, not confirmed).** The saved server address (S2.7)
+  picks it through one function, `ChatTransports.selectFor(addressText)`, at launch and whenever the
+  settings dialog saves a change. An empty address picks the in-app transport when the platform provides
+  one (`ChatTransports.inAppFactory`, set by Android once the interpreter is up); an in-app transport
+  already active is kept. A non-empty address, or a platform without one, picks the server transport
+  (`ChatTransports.server`). The session of the transport left behind is dropped and the model list is
+  reloaded. Test: `app/src/desktopTest/kotlin/gemstone/framework/network/TransportSelectionTest.kt`.
 - **The Python entry point (implemented).** `api/src/main/inapp.py` is what the client's `InAppEngine`
   calls through Python Multiplatform. `models()` lists the models stored on the device: the local store's
   models and the derived models of them, never a catalogue name whose weights are not there.

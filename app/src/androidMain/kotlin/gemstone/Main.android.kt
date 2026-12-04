@@ -48,11 +48,11 @@ class MainActivity : ComponentActivity() {
                 // huggingface_hub's plain HTTPS path instead (#42). A value already set wins.
                 Os.setenv("HF_HUB_DISABLE_XET", "1", false)
                 PythonBootstrap.initialize(this)
-                if (serverSettings.addressText.isEmpty()) {
-                    // No server configured (S2.7): chat with the models stored on the device (SPEC S3.1)
-                    ChatTransports.active = InAppChatTransport(PythonInAppEngine(PmpPythonBridge, hfHome))
-                    AIModelViewModel.refreshAIModels()
-                }
+                // No server configured (S2.7): chat with the models stored on the device (SPEC S3.1). The
+                // settings dialog switches through the same selectFor when the address changes.
+                ChatTransports.inAppFactory = { InAppChatTransport(PythonInAppEngine(PmpPythonBridge, hfHome)) }
+                ChatTransports.selectFor(serverSettings.addressText)
+                if (ChatTransports.active !== ChatTransports.server) AIModelViewModel.refreshAIModels()
                 Python3.exec("import gemstone_ondevice\ngemstone_ondevice.load_check(${repr(report.absolutePath)})")
                 Log.i("GemstonePython", report.readText())
                 val model = File(filesDir, "python-model-check.txt")
