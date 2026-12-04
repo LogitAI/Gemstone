@@ -41,7 +41,11 @@ class AndroidSideScreenTest {
 
     @Test
     fun theSideScreenDrawsItsModelRowOnAndroid() {
+        // The screen has an endless animation, so the clock is stepped by hand: with auto-advance Robolectric
+        // never reaches idle and its trace shadow fills the heap
+        compose.mainClock.autoAdvance = false
         compose.setContent { SideScreen() }
+        compose.mainClock.advanceTimeByFrame()
         compose.onNodeWithText("All").assertExists()
     }
 }
