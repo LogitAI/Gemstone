@@ -21,6 +21,7 @@ import os
 import queue
 import random
 import threading
+import time
 
 
 logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
@@ -154,9 +155,11 @@ class Engine:
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
         """
+        phases = _PhaseTimer()
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         check_device(device)
+        phases.mark("import")
         hub_kwargs = dict(revision=revision, cache_dir=cache_dir, local_files_only=local_files_only)
         model_kwargs = dict(hub_kwargs)
         if dtype is not None:
@@ -166,9 +169,13 @@ class Engine:
 
         self.model_id = model_id
         raw_tokenizer = AutoTokenizer.from_pretrained(model_id, **hub_kwargs)
+        phases.mark("tokenizer")
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs).to(device).eval()
+        model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+        phases.mark("weights")
+        self.model = model.to(device).eval()
+        phases.mark(f"to {device}")
         self.device = device
         self.quantization = quantization
         self.chat_template = chat_template
@@ -197,14 +204,16 @@ class Engine:
                 self.batching_unavailable = str(e)
                 logger.warning("Continuous batching is off for %s: %s", model_id, e)
 
+        phases.mark("batching")
+
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
         first = next(self.model.parameters(), None)
-        logger.info("Loaded %s on device %s (%s, quantization %s, batching %s)", model_id,
+        logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
                     first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
-                    quantization or "none", "on" if self._batcher is not None else "off")
+                    quantization or "none", "on" if self._batcher is not None else "off", phases)
 
     @property
     def batching(self) -> bool:
@@ -981,6 +990,24 @@ class _LazySamplers:
 
 
 _SAMPLERS = _LazySamplers()
+
+
+class _PhaseTimer:
+    """ Seconds spent in each phase of a load, for the load log line (#284). """
+
+    def __init__(self):
+        self._start = self._last = time.perf_counter()
+        self._phases: list[tuple[str, float]] = []
+
+    def mark(self, name: str) -> None:
+        """ Close the phase `name`, which ran since the previous mark. """
+        now = time.perf_counter()
+        self._phases.append((name, now - self._last))
+        self._last = now
+
+    def __str__(self) -> str:
+        parts = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in self._phases)
+        return f"in {self._last - self._start:.1f}s: {parts}"
 
 
 def check_device(device: str) -> None:

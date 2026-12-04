@@ -153,3 +153,29 @@ def test_a_load_logs_the_device_dtype_and_format(caplog):
     finally:
         loaded.close()
 
+
+@pytest.mark.real_model
+def test_a_load_logs_the_time_of_each_phase(caplog):
+    """ #284: a warm first load on an RTX 4050 took 17.5 s and the code alone cannot say where. The load
+    line gives the total and the seconds of each phase: import, tokenizer, weights, the move to the
+    device, batching. """
+    import logging
+    import re
+
+    import torch
+
+    from api.src.main.engine import Engine
+    from api.tests.conftest import ALLOW_DOWNLOAD, TEST_DEVICE, TEST_MODEL
+
+    caplog.set_level(logging.INFO, logger="gemstone")
+    loaded = Engine(TEST_MODEL, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE,
+                    local_files_only=not ALLOW_DOWNLOAD, batching=False)
+    try:
+        lines = [r.getMessage() for r in caplog.records if r.name == "gemstone.engine" and TEST_MODEL in r.getMessage()]
+        seconds = r"\d+\.\d+s"
+        pattern = (rf"in {seconds}: import {seconds}, tokenizer {seconds}, weights {seconds}, "
+                   rf"to {re.escape(TEST_DEVICE)} {seconds}, batching {seconds}")
+        assert any(re.search(pattern, line) for line in lines), lines
+    finally:
+        loaded.close()
+
