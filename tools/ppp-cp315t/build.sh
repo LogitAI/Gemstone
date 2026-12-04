@@ -35,6 +35,9 @@ for pkg in psutil safetensors tokenizers hf-xet; do
     set -e
     "$ppp" init "$proj" --python 3.15t --name "ppp-$pkg" --package --target "$target"
     cd "$proj"
+    # The throwaway project is itself a package uv builds; give it the module its build expects.
+    mod="src/ppp_$(echo "$pkg" | tr '-' '_')"
+    mkdir -p "$mod" && touch "$mod/__init__.py"
     "$ppp" . add "$pkg==$ver" --target "$target"
     "$ppp" . sync --target "$target"
   ) > "$log" 2>&1
