@@ -375,13 +375,17 @@ fun MessageBubble(
                     )
                 }
                 Spacer(modifier = Modifier.width(Dimen.LIST_ELEMENT_SPACING * 2))
-                // SPEC S2.9: string resources, like every other text of the app
+                // SPEC S2.9: string resources, like every other text of the app. #288: the waiting label only while
+                // the reply streams; a finished reply that never reasoned has no status line.
+                val reasoned = thoughts.third || thoughts.second >= 1 || thoughts.first.isNotBlank()
                 val status = when {
-                    thoughts.second < 1 -> stringResource(Res.string.chat_waiting_for_reply)
+                    thoughts.third && thoughts.second < 1 -> stringResource(Res.string.chat_waiting_for_reply)
                     thoughts.third -> stringResource(Res.string.chat_thinking_for, thoughts.second)
+                    !reasoned && isStreaming -> stringResource(Res.string.chat_waiting_for_reply)
+                    !reasoned -> null
                     else -> stringResource(Res.string.chat_thought_for, thoughts.second)
-                } + if (showThoughts) "  <" else "  >"
-                BodyText(
+                }?.plus(if (showThoughts) "  <" else "  >")
+                if (status != null) BodyText(
                     status,
                     fontWeight = FontWeight.Light,
                     color = MaterialTheme.colorScheme.primary,

@@ -1016,7 +1016,9 @@ the target, not the current code.
 
 Android declares `en` and `ko` locales, but only English strings exist. The reasoning status line
 above a reply ("Thinking for 3 s...", "Thought for 3 s", "Waiting for the reply...") was hard-coded in
-Korean and is now an English string resource like the rest (#261). Which languages are in scope is
+Korean and is now an English string resource like the rest (#261). "Waiting for the reply..." shows only while
+the reply streams; a finished reply that never reasoned has no status line, one that did shows "Thought for N s"
+(#288; leader, 2026-12-04). Which languages are in scope is
 "Outside intent" question 4. Test: `app/src/desktopTest/kotlin/gemstone/framework/ui/ReasoningStatusTest.kt`.
 
 ### S2.10 Notifications: `implemented` · G4, G5
