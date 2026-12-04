@@ -146,6 +146,9 @@ kotlin {
         androidUnitTest.dependencies {
             implementation(libs.junit)
             implementation(libs.robolectric)
+            implementation(libs.compose.ui.test.junit4)  // the side screen on Android (#286)
+            // ui-test-junit4 brings espresso-core 3.5.0, which calls InputManager.getInstance(), gone at SDK 37
+            implementation(libs.androidx.espresso.core)
         }
         desktopMain.dependencies {
             // The plugin (1.11.1-ext.3) names its own desktop version (ext.2) in `currentOs`; the window
@@ -233,6 +236,7 @@ android {
 dependencies {
     implementation(libs.androidx.runtime.android)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)  // createComposeRule's activity under Robolectric (#286)
 }
 
 // ---------------------------------------------------------------------------------------------

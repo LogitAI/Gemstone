@@ -47,6 +47,8 @@ jewel-foundation = { module = "org.jetbrains.jewel:jewel-foundation", version.re
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+# The activity createComposeRule starts on Android (#286); the fork's ui-test-junit4 resolves to androidx 1.11.2 there
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version = "1.11.2" }
 compose-ui-test-junit4 = { module = "org.thisisthepy.compose.ui:ui-test-junit4", version.ref = "compose-ui-resolved" }
 kotlin-testJunit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
 junit = { module = "junit:junit", version.ref = "junit" }
