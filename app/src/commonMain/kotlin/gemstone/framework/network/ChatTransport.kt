@@ -63,6 +63,25 @@ object ChatTransports {
         set(value) {
             _active.value = value
         }
+
+    /**
+     * The platform's in-app transport, or null when it has none (SPEC S3.1). Android sets it once the
+     * on-device interpreter is up; [selectFor] calls it when the address is empty.
+     */
+    var inAppFactory: (() -> ChatTransport)? = null
+
+    /**
+     * Picks the transport for the saved server address [addressText] (S2.7): empty means the in-app
+     * transport when [inAppFactory] is set, otherwise the server. An in-app transport already active is kept.
+     */
+    fun selectFor(addressText: String) {
+        val factory = inAppFactory
+        active = when {
+            addressText.isNotEmpty() || factory == null -> server
+            active !== server -> active
+            else -> factory()
+        }
+    }
 }
 
 
@@ -75,6 +94,9 @@ interface InAppEngine {
 
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
+
+    /** Downloads [modelId] onto the device (`inapp.pull`), the one in-app call that uses the network. */
+    suspend fun pull(modelId: String): Result<Unit>
 }
 
 
@@ -94,6 +116,9 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
 
     /** The models stored on the device. */
     suspend fun models(): List<ModelInfo> = engine.models()
+
+    /** Downloads [modelId] onto the device through the engine. */
+    suspend fun pull(modelId: String): Result<Unit> = engine.pull(modelId)
 
     override suspend fun createSession(modelId: String): Result<String> {
         this.modelId = modelId
