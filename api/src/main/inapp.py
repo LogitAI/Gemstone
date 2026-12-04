@@ -12,6 +12,8 @@ classes and leases as the server, and they never touch the network:
   `<think>`, `</think>`, `<tool_call>...</tool_call>`, then `<EOS>`. The lease is released however the
   stream ends, including when the app stops reading and closes the generator. A model that is not on
   the device raises `LookupError`.
+- `pull(model_id)` downloads a model into the configured store with the same `HFStore.download` that
+  `POST /api/pull` uses. It is the one call here that uses the network.
 - `configure(...)` sets the app's own model directory, residency limits, thread count, device and
   weight format; until it is called, the server's registry and environment apply.
 """
@@ -100,6 +102,18 @@ def models(registry=None) -> List[dict]:
     """ The models stored on the device: `id`, `hf_id`, `model_name`, `model_description`. """
     reg = _registry(registry)
     return [m for m in reg.models() if reg.store.get(m["hf_id"]) is not None]
+
+
+def pull(model_id: str, registry=None) -> str:
+    """
+    Download `model_id` (a Hugging Face id or a catalogue name) into the registry's store, the
+    configured `models_dir` (SPEC S3.1). Returns the Hugging Face id. An unknown repository raises
+    `LookupError`; weights Gemstone cannot load raise `UnsupportedModel`.
+    """
+    reg = _registry(registry)
+    hf_id = reg.resolve(model_id)
+    reg.store.download(hf_id)
+    return hf_id
 
 
 def chat(model_id: str, history: List[dict], message: str, registry=None,

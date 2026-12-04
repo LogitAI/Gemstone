@@ -1,0 +1,85 @@
+package gemstone.framework.network
+
+import gemstone.framework.ui.viewmodel.ChatMessage
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+
+/**
+ * SPEC S3.1 (#42): the Kotlin half of the Python in-app engine, without an interpreter. A fake
+ * [PythonBridge] stands in for Python Multiplatform and answers the expressions the engine evaluates
+ * with what `gemstone_ondevice` would return, encoded as JSON.
+ */
+class PythonInAppEngineTest {
+    private class FakePython(private val frames: List<String>) : PythonBridge {
+        val executed = mutableListOf<String>()
+        val evaluated = mutableListOf<String>()
+        private var next = 0
+
+        override fun exec(code: String) {
+            executed += code
+        }
+
+        override fun eval(expression: String): String {
+            evaluated += expression
+            return when {
+                "models()" in expression -> """[{"id": "smollm2-135m-instruct", "hf_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                    "model_name": "SmolLM2 135M Instruct", "model_description": "small"},
+                    {"id": "bare", "hf_id": "x/bare"}]"""
+                "next(" in expression -> if (next < frames.size) Json.encodeToString(frames[next++]) else "null"
+                else -> error("unexpected expression $expression")
+            }
+        }
+    }
+
+    @Test
+    fun modelsAreParsedFromTheDictsOfInappModels() = runBlocking {
+        val python = FakePython(emptyList())
+        val models = PythonInAppEngine(python, "/data/hf").models()
+        assertEquals(
+            listOf(
+                ModelInfo("smollm2-135m-instruct", "SmolLM2 135M Instruct", "small"),
+                ModelInfo("bare", "x/bare", ""),
+            ),
+            models,
+        )
+    }
+
+    @Test
+    fun configureRunsOnceWithTheModelDirectory() = runBlocking {
+        val python = FakePython(emptyList())
+        val engine = PythonInAppEngine(python, "/data/it's/hf")
+        engine.models()
+        engine.models()
+        val configures = python.executed.filter { "configure(" in it }
+        assertEquals(1, configures.size, python.executed.toString())
+        assertTrue("\"/data/it's/hf\"" in configures.single(), configures.single())
+    }
+
+    @Test
+    fun chatStreamsEveryFrameUntilTheGeneratorEnds() = runBlocking {
+        val frames = listOf("<think>", "a \"quoted\"\nline", "</think>", "Paris", "<EOS>")
+        val python = FakePython(frames)
+        val history = listOf(ChatMessage("user", "hi"), ChatMessage("assistant", "hello"))
+        val out = PythonInAppEngine(python, "/data/hf").chat("smollm2-135m-instruct", history, "Capital?").toList()
+        assertEquals(frames, out)
+        val start = python.executed.single { "chat(" in it }
+        assertTrue("\"smollm2-135m-instruct\"" in start && "\"Capital?\"" in start, start)
+        assertTrue(python.executed.any { "del " in it }, "the generator is released: ${python.executed}")
+    }
+
+    @Test
+    fun historyIsEncodedAsRoleAndContentDicts() {
+        val encoded = PythonInAppEngine.historyJson(listOf(ChatMessage("user", "hi"), ChatMessage("assistant", "yo")))
+        val list = Json.parseToJsonElement(encoded).jsonArray
+        assertEquals(listOf("user", "assistant"), list.map { it.jsonObject["role"]!!.jsonPrimitive.content })
+        assertEquals(listOf("hi", "yo"), list.map { it.jsonObject["content"]!!.jsonPrimitive.content })
+    }
+}

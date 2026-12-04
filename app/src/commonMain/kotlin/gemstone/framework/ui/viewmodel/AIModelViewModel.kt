@@ -51,16 +51,13 @@ object AIModelViewModel {
         else -> modelsApi.fetch()
     }
 
-    /** Pulls [modelName] on the server (`POST /api/pull`), notifies on completion or failure, and refreshes the list. */
+    /** Pulls [modelName] on the server (`POST /api/pull`) or, on the in-app transport, onto the device (S3.1), notifies on completion or failure, and refreshes the list. */
     fun pullModel(modelName: String) {
         val trimmed = modelName.trim()
         if (trimmed.isEmpty()) return
-        if (ChatTransports.active is InAppChatTransport) {
-            NotificationViewModel.notifyModelDownload(trimmed, success = false, detail = "Pulling a model onto the device is not available yet (#42)")
-            return
-        }
+        val transport = ChatTransports.active
         ChatViewModel.runBlocking {
-            val result = modelsApi.pull(trimmed)
+            val result = if (transport is InAppChatTransport) transport.pull(trimmed) else modelsApi.pull(trimmed)
             if (result.isSuccess) {
                 NotificationViewModel.notifyModelDownload(trimmed, success = true)
                 applyCatalog(fetchCatalog())

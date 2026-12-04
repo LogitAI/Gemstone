@@ -1049,6 +1049,13 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   it when it changes. An `InAppEngine` lists the models stored on the device and streams a reply in
   the server's WebSocket protocol (text chunks, `<think>`, `</think>`, `<tool_call>...</tool_call>`,
   `<EOS>`), which `ChatStreamDecoder` turns into the same chat events for both transports.
+- **Choosing the transport (implemented; agent proposal, not confirmed).** The saved server address (S2.7)
+  picks it through one function, `ChatTransports.selectFor(addressText)`, at launch and whenever the
+  settings dialog saves a change. An empty address picks the in-app transport when the platform provides
+  one (`ChatTransports.inAppFactory`, set by Android once the interpreter is up); an in-app transport
+  already active is kept. A non-empty address, or a platform without one, picks the server transport
+  (`ChatTransports.server`). The session of the transport left behind is dropped and the model list is
+  reloaded. Test: `app/src/desktopTest/kotlin/gemstone/framework/network/TransportSelectionTest.kt`.
 - **The Python entry point (implemented).** `api/src/main/inapp.py` is what the client's `InAppEngine`
   calls through Python Multiplatform. `models()` lists the models stored on the device: the local store's
   models and the derived models of them, never a catalogue name whose weights are not there.
@@ -1069,6 +1076,15 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
 
   A malformed value raises `ValueError` naming the setting, and nothing changes. A later `configure`
   replaces the earlier registry, and a model the earlier registry had loaded is unloaded.
+- **Pulling a model onto the device (implemented; agent proposal, not confirmed).** The team leader approved
+  downloading a model inside the app, into an HF_HOME in the app's own files (2026-12-03, relayed). `inapp.pull(model_id)`
+  resolves the name through the registry and downloads the repository into the configured store (`models_dir`'s
+  `hub/`) with the same `HFStore.download` that `POST /api/pull` uses, so the server and the app share one path;
+  an unknown repository raises `LookupError`. `InAppEngine.pull(modelId): Result<Unit>` calls it, and
+  `AIModelViewModel.pullModel` on the in-app transport calls the engine instead of the server, notifies success
+  or failure (S2.10) and reloads the device's model list, as the server path does. Pulling is the one in-app
+  call that uses the network; `models()` and `chat()` still never download. Tests: `api/tests/test_inapp.py`
+  (a fake store, no network), `app/src/desktopTest/kotlin/gemstone/framework/network/InAppPullTest.kt`.
 - **Not yet:** an `InAppEngine` that runs `api/src/main/engine.py` through Python Multiplatform, the
   Python packages in the app, and model storage on the device. Means (owner, 2026-11-22: "배포된
   아티팩트로 (추천)"): python-multiplatform and toolchain's Gradle plugin as published artifacts, desktop
@@ -1088,6 +1104,13 @@ release scope (owner, 2026-11-21). Tracked in #190.
 - **Implemented:** the client half, on a fake in-app engine: refreshing the model list, selecting a model
   and completing a chat send no request, and the same steps on the server transport do (the counter is
   shown to observe them).
+- **Network off, model stored (agent proposal, not confirmed (#190)).** With the network disabled and the
+  model already in local storage, a chat completes on the in-app engine. A test switch
+  (`NetworkActivity.refuseConnections`) makes the app's HTTP client refuse every request it would send,
+  HTTP or a WebSocket upgrade, after counting it. With it on, refreshing the model list, selecting the
+  model and completing a chat on the in-app transport give the reply and count no request. Tests:
+  `InAppChatTest.aChatWithTheNetworkRefusedCompletesInApp` (desktop) and
+  `AndroidInAppChatTest.aChatWithTheNetworkRefusedCompletesInApp` (Android, Robolectric).
 - **Tools without a connection (implemented; agent proposal, not confirmed).** A tool that needs the
   internet (weather, forecast, calendar events, holidays, exchange rate, web search, site search, webpage
   fetch) and could not connect (name resolution failed, connection refused, network unreachable, the

@@ -45,6 +45,8 @@ class AndroidInAppChatTest {
             prompts += message
             for (chunk in listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>")) emit(chunk)
         }
+
+        override suspend fun pull(modelId: String): Result<Unit> = Result.failure(UnsupportedOperationException("no pull in this test"))
     }
 
     @BeforeTest
@@ -63,6 +65,7 @@ class AndroidInAppChatTest {
         AIModelViewModel.deselectAIModel()
         if (opensSession) waitFor("the teardown session") { quiet.sessionId != null }
         ChatTransports.active = webSocketClient
+        NetworkActivity.refuseConnections = false
     }
 
     private fun waitFor(what: String, condition: () -> Boolean) {
@@ -100,6 +103,27 @@ class AndroidInAppChatTest {
         waitFor("chats.json") { chats.exists() && "Hello offline" in chats.readText() }
 
         assertEquals(before, NetworkActivity.requests, "the in-app transport opened a connection")
+    }
+
+    @Test
+    fun aChatWithTheNetworkRefusedCompletesInApp() {
+        // SPEC S3.2 (#190): the network is off (every connection the app's HTTP client attempts is refused
+        // and counted) and the model is in local storage; the chat still completes on the in-app engine.
+        NetworkActivity.refuseConnections = true
+        val engine = FakeEngine()
+        ChatTransports.active = InAppChatTransport(engine)
+        val before = NetworkActivity.requests
+
+        AIModelViewModel.refreshAIModels()
+        waitFor("the in-app model list") { AIModelViewModel.availableAIModels.isNotEmpty() }
+        AIModelViewModel.selectAIModel(AIModelViewModel.availableAIModels.single())
+
+        ChatViewModel.setMessageInput("Hi")
+        ChatViewModel.sendMessage()
+        waitFor("the reply") { ChatViewModel.uiState.value.messages.lastOrNull()?.assistant == "Hello offline" }
+
+        assertEquals(listOf("Hi"), engine.prompts)
+        assertEquals(0, NetworkActivity.requests - before, "a connection was attempted with the network off")
     }
 
     @Test

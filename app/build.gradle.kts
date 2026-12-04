@@ -13,6 +13,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.hotreload)
     kotlin("plugin.serialization").version(libs.versions.kotlin.get())
+    alias(libs.plugins.python.toolchain)
 }
 
 // Gemstone's one version, shared by the client and the API: the `version` of pyproject.toml's
@@ -20,6 +21,75 @@ plugins {
 val appVersion: String = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
     .find(providers.fileContents(rootProject.layout.projectDirectory.file("pyproject.toml")).asText.get())
     ?.groupValues?.get(1) ?: error("pyproject.toml has no [project] version")
+
+// On-device Python for Android (#42; leader Decision 5, 2026-11-25): toolchain's `python { }` installs the
+// engine's native dependencies for the phone. The four below have no cp315t Android wheel on PyPI
+// (#178 lists them for the server), so `pip { jit }` cross-builds them from source with the recipes in
+// src/androidMain/pythonRecipes (one `<name>.toml` per package that needs one). The Python package itself
+// is a placeholder until the api package moves in; the in-app engine (S3.1) is wired when PMP 3.15.0 is
+// published.
+python {
+    compileSdk = PY3_15_0
+    localLibraryPath = "src/commonMain/python"
+    android("android") { androidSdk = 24 }
+    androidArm64()
+    sourceSets {
+        val commonMain by getting {
+            dependencies {
+                implementation("tokenizers")
+                implementation("safetensors")
+                implementation("hf-xet")
+                implementation("psutil")
+                // #42 step 2: the engine itself. torchnative has no cp315t Android wheel on PyPI (abi3 only);
+                // a local build is found through -Pgemstone.androidWheels=<dir> (find-links), never committed.
+                implementation("torchnative==0.1.0b11")
+                implementation("transformers==5.23.0")  // the version in uv.lock
+                implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
+                implementation("requests")  // the tool modules import it (api/src/main/utils)
+            }
+            // The engine itself: api/src/main as the package `gemstone_engine` (syncGemstoneEngine below).
+            libDirs("build/generated/gemstoneEngine")
+        }
+    }
+    defaultConfig {
+        versionCode = 1
+        versionName = appVersion
+        pip {
+            autoUpdate = false
+            repositories {
+                central {
+                    setUrl("https://pypi.org/simple", "https://pypi.org/simple")
+                }
+                providers.gradleProperty("gemstone.androidWheels").orNull?.let { dir ->
+                    local { url = rootProject.file(dir).toURI().toString() }
+                }
+                jit {
+                    localRecipes {
+                        add("src/androidMain/pythonRecipes")
+                    }
+                }
+            }
+        }
+    }
+    packaging {
+        fileName = "gemstone"
+    }
+}
+
+// #42: the app runs the server's own engine code, not a copy kept in the app. api/src/main is copied, without
+// the server-only paths listed in python-engine-excludes.txt, to build/generated/gemstoneEngine/gemstone_engine,
+// which the python { } block bundles as a library directory. api/tests/test_inapp_payload.py checks the same list.
+val syncGemstoneEngine by tasks.registering(Sync::class) {
+    val excludes = file("src/androidMain/python-engine-excludes.txt")
+    inputs.file(excludes)
+    from(rootProject.file("api/src/main")) {
+        exclude(excludes.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") })
+    }
+    into(layout.buildDirectory.dir("generated/gemstoneEngine/gemstone_engine"))
+}
+tasks.matching { it.name.startsWith("buildPython") || it.name.startsWith("typedpythonCheck") }.configureEach {
+    dependsOn(syncGemstoneEngine)
+}
 
 
 kotlin {
@@ -80,6 +150,7 @@ kotlin {
         }
 
         androidMain.dependencies {
+            implementation(libs.python.multiplatform)  // #42: the on-device interpreter
             api(libs.compose.material3)
             api(libs.compose.ui.tooling.preview)
             api(libs.androidx.activity.compose)
