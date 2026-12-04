@@ -19,6 +19,16 @@ on:
   # Development runs are started by hand only (owner, 2026-11-14: "개발 테스트 ci는
   # 명시적으로 실행하기").
   workflow_dispatch:
+    inputs:
+      ppp_cp315t:
+        description: "Gemstone #178 PoC only (agent proposal, not confirmed): build the cp315t wheels with pypackpack (ppp) instead of the normal suites. Publishes nothing."
+        required: false
+        type: boolean
+        default: false
+      pypackpack_ref:
+        description: "thisisthepy/pypackpack ref to build ppp from (ppp_cp315t only)"
+        required: false
+        default: "develop"
 
 permissions:
   contents: read
@@ -31,6 +41,7 @@ concurrency:
 
 jobs:
   pytest:
+    if: ${{ !inputs.ppp_cp315t }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -62,6 +73,7 @@ jobs:
         run: uv run --extra torch pytest -v -m "real_model or not real_model"
 
   quickstart:
+    if: ${{ !inputs.ppp_cp315t }}
     # The documented start command, run literally, must come up without a model and answer.
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -95,6 +107,7 @@ jobs:
           test "$ok" = 1
 
   gradle:
+    if: ${{ !inputs.ppp_cp315t }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -127,6 +140,7 @@ jobs:
           if-no-files-found: ignore
 
   ios:
+    if: ${{ !inputs.ppp_cp315t }}
     # Standard free runner only (owner, 2026-11-30, via the team leader: no larger or paid runner).
     runs-on: macos-latest
     timeout-minutes: 45
@@ -144,6 +158,7 @@ jobs:
         run: ./gradlew :app:compileKotlinIosSimulatorArm64 --console=plain
 
   pytest-macos-315t:
+    if: ${{ !inputs.ppp_cp315t }}
     # api/tests on torchnative, free-threaded CPython 3.15t, macOS arm64: the README's macOS command,
     # where tokenizers builds from source (RUSTFLAGS, #178) and float32 GEMM rounding differs from
     # Linux x86_64. Standard free runner only (team leader, 2026-11-30). Expected red on
@@ -179,6 +194,7 @@ jobs:
         run: uv run --no-sync pytest -v -m "real_model or not real_model" -rs
 
   native-desktop:
+    if: ${{ !inputs.ppp_cp315t }}
     # SPEC S3.4 / #191: the desktop target as a GraalVM native image, Windows x64 only so far
     # (docs/build/native-desktop.md). Added with the owner's approval of 2026-11-13.
     runs-on: windows-latest
@@ -473,6 +489,7 @@ jobs:
           if-no-files-found: ignore
 
   web-bundle:
+    if: ${{ !inputs.ppp_cp315t }}
     # The server serves the committed Wasm build in api/src/main/webpack, so a git clone works without a
     # JDK. A local build never matches this Linux build byte for byte (#196), so this job commits the
     # bundle itself: on a develop push it commits a differing build to develop (#197); elsewhere it only
@@ -533,3 +550,54 @@ jobs:
           gh workflow run release-sync.yml --ref develop \
             || echo "::warning::Could not start release-sync; release lags until the next develop push."
 
+  ppp-cp315t:
+    # Gemstone #178 PoC (agent proposal, not confirmed). Uploads only a workflow artifact.
+    if: ${{ inputs.ppp_cp315t }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The host target is what test-torchnative.yml needs; ppp hands host sdists to uv.
+        # The two cross targets show what ppp's cross environment builds today.
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-linux-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: thisisthepy/pypackpack
+          ref: ${{ inputs.pypackpack_ref }}
+          path: .cache/pypackpack
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Rust targets
+        run: |
+          case "${{ matrix.target }}" in
+            aarch64-linux-android) rustup target add aarch64-linux-android ;;
+            aarch64-unknown-linux-gnu) rustup target add aarch64-unknown-linux-gnu ;;
+          esac
+
+      - name: Build ppp
+        working-directory: .cache/pypackpack
+        run: ./gradlew :packpack:installCliDist --console=plain
+
+      - name: Build the wheels with ppp
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          tools/ppp-cp315t/build.sh .cache/pypackpack/packpack/build/install/pypackpack/bin/pypackpack \
+            "${{ matrix.target }}" "$RUNNER_TEMP/ppp-wheels" && rc=0 || rc=$?
+          cat "$RUNNER_TEMP/ppp-wheels/report.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ppp-cp315t-${{ matrix.target }}
+          path: ${{ runner.temp }}/ppp-wheels
