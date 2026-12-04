@@ -227,13 +227,24 @@ object NetworkActivity {
     val requests: Int get() = count.value
 
     internal fun record() = count.update { it + 1 }
+
+    /**
+     * Test switch for "the network is off" (S3.2, #190): every request is counted, then refused with
+     * [ConnectionRefused] instead of being sent. Set by the tests in the same module only.
+     */
+    internal var refuseConnections: Boolean = false
 }
+
+
+/** A request [NetworkActivity.refuseConnections] stopped before it reached the network. */
+internal class ConnectionRefused(url: String) : Exception("Connection refused (network off): $url")
 
 
 /** The app's HTTP client: the platform's, with every request counted in [NetworkActivity]. */
 fun appHttpClient(): HttpClient = HttpClientFactory.create().also { client ->
     client.plugin(HttpSend).intercept { request ->
         NetworkActivity.record()
+        if (NetworkActivity.refuseConnections) throw ConnectionRefused(request.url.buildString())
         execute(request)
     }
 }
