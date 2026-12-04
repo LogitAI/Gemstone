@@ -40,6 +40,7 @@ class InAppPullTest {
     fun reset() {
         ChatTransports.active = webSocketClient
         NotificationViewModel.clear()
+        AIModelViewModel.availableAIModels = emptyList()  // the next test waits for its own list
     }
 
     private fun waitFor(what: String, condition: () -> Boolean) {
