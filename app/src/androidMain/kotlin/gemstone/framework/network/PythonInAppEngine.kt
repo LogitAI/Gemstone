@@ -66,6 +66,9 @@ class PythonInAppEngine(
         parseModels(python.eval("json.dumps(gemstone_ondevice.models())"))
     }
 
+    override suspend fun pull(modelId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Pulling a model onto the device is not available yet (#42)"))
+
     override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = flow {
         ensureConfigured()
         val name = "_gemstone_chat_${counter.incrementAndGet()}"

@@ -1056,6 +1056,15 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
 
   A malformed value raises `ValueError` naming the setting, and nothing changes. A later `configure`
   replaces the earlier registry, and a model the earlier registry had loaded is unloaded.
+- **Pulling a model onto the device (implemented; agent proposal, not confirmed).** The team leader approved
+  downloading a model inside the app, into an HF_HOME in the app's own files (2026-12-03, relayed). `inapp.pull(model_id)`
+  resolves the name through the registry and downloads the repository into the configured store (`models_dir`'s
+  `hub/`) with the same `HFStore.download` that `POST /api/pull` uses, so the server and the app share one path;
+  an unknown repository raises `LookupError`. `InAppEngine.pull(modelId): Result<Unit>` calls it, and
+  `AIModelViewModel.pullModel` on the in-app transport calls the engine instead of the server, notifies success
+  or failure (S2.10) and reloads the device's model list, as the server path does. Pulling is the one in-app
+  call that uses the network; `models()` and `chat()` still never download. Tests: `api/tests/test_inapp.py`
+  (a fake store, no network), `app/src/desktopTest/kotlin/gemstone/framework/network/InAppPullTest.kt`.
 - **Not yet:** an `InAppEngine` that runs `api/src/main/engine.py` through Python Multiplatform, the
   Python packages in the app, and model storage on the device. Means (owner, 2026-11-22: "배포된
   아티팩트로 (추천)"): python-multiplatform and toolchain's Gradle plugin as published artifacts, desktop

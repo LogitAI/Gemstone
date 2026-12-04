@@ -94,6 +94,9 @@ interface InAppEngine {
 
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
+
+    /** Downloads [modelId] onto the device (`inapp.pull`), the one in-app call that uses the network. */
+    suspend fun pull(modelId: String): Result<Unit>
 }
 
 
@@ -113,6 +116,9 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
 
     /** The models stored on the device. */
     suspend fun models(): List<ModelInfo> = engine.models()
+
+    /** Downloads [modelId] onto the device through the engine. */
+    suspend fun pull(modelId: String): Result<Unit> = engine.pull(modelId)
 
     override suspend fun createSession(modelId: String): Result<String> {
         this.modelId = modelId

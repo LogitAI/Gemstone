@@ -31,6 +31,8 @@ class InAppChatTest {
             prompts += message
             for (chunk in listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>")) emit(chunk)
         }
+
+        override suspend fun pull(modelId: String): Result<Unit> = Result.failure(UnsupportedOperationException("no pull in this test"))
     }
 
     @AfterTest

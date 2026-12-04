@@ -64,3 +64,29 @@ def test_a_model_not_on_the_device_is_refused_and_not_downloaded(setup):
 
     assert setup["store"].downloads == []
     assert setup["engines"] == {}
+
+
+def test_pull_downloads_into_the_configured_store_and_the_model_is_then_listed(setup):
+    reg, store = setup["registry"], setup["store"]
+    assert SMOL not in {m["hf_id"] for m in inapp.models(reg)}
+
+    def download(hf_id):  # the fake store's download: no network
+        store.downloads.append(hf_id)
+        store.models[hf_id] = store._entry(hf_id)
+
+    store.download = download
+    inapp.pull(SMOL, registry=reg)
+
+    assert store.downloads == [SMOL]
+    assert SMOL in {m["hf_id"] for m in inapp.models(reg)}
+
+
+def test_pull_of_an_unknown_model_raises_lookup_error(setup):
+    store = setup["store"]
+
+    def download(hf_id):
+        raise LookupError(f"model '{hf_id}' not found on the Hugging Face Hub")
+
+    store.download = download
+    with pytest.raises(LookupError):
+        inapp.pull("nobody/does-not-exist", registry=setup["registry"])
