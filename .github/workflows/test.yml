@@ -105,6 +105,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Unpublished thisisthepy artifacts the app resolves from mavenLocal (team leader, 2026-12-05).
+      - uses: ./.github/actions/thisisthepy-maven-local
+        with:
+          android: "true"
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Common tests on the JVM
@@ -137,6 +142,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Unpublished thisisthepy artifacts the app resolves from mavenLocal (team leader, 2026-12-05).
+      - uses: ./.github/actions/thisisthepy-maven-local
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -195,6 +203,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Unpublished thisisthepy artifacts the app resolves from mavenLocal (team leader, 2026-12-05).
+      - uses: ./.github/actions/thisisthepy-maven-local
 
       - uses: ilammy/msvc-dev-cmd@v1
 
@@ -489,6 +500,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Unpublished thisisthepy artifacts the app resolves from mavenLocal (team leader, 2026-12-05).
+      - uses: ./.github/actions/thisisthepy-maven-local
 
       - uses: gradle/actions/setup-gradle@v4
 
