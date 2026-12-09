@@ -58,7 +58,7 @@ uv sync --python 3.15t --extra torch   # 또는 --extra torchnative (둘 다는 
 ```
 
 둘 다 free-threaded CPython 3.15t 에서 돕니다. torch 2.15 는 Linux, macOS arm64, Windows 용 3.15t wheel 을,
-torchnative(0.1.0b11 이상)는 Linux x86_64 / aarch64 와 macOS arm64 용을 제공하므로 Windows 에서는 `--extra torch` 를 쓰세요. `psutil`, `safetensors`, `tokenizers`, `hf-xet` 에 free-threaded wheel 이
+torchnative(0.1.0b12 이상)는 Linux x86_64 / aarch64 와 macOS arm64 용을 제공하므로 Windows 에서는 `--extra torch` 를 쓰세요. `psutil`, `safetensors`, `tokenizers`, `hf-xet` 에 free-threaded wheel 이
 아직 없어 `uv sync` 가 소스에서 빌드하므로 C 컴파일러와 Rust 가 필요합니다([#178](https://github.com/LogitAI/Gemstone/issues/178)). macOS 에서는 Rust 확장이 로드 시점에 인터프리터와
 링크되도록 이 sync 에 다음을 지정하세요.
 
@@ -165,7 +165,7 @@ Gemstone 은 초기 단계의, 동작하는 프로토타입입니다. 각 행에
 | 영역 | 상태 |
 |---|---|
 | 스트리밍 채팅, 추론 표시, 도구 호출 | ✅ 구현 |
-| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b11 이상)에서 구현, mps 는 아직 CI 로 검증되지 않음 |
+| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b12 이상)에서 구현, mps 는 아직 CI 로 검증되지 않음 |
 | 여러 모델 상주, 축출, `keep_alive` | ✅ 구현 |
 | OpenAI 호환 API (`/v1`, 도구 호출은 클라이언트로 전달) | 🟡 부분: `n` > 1, logprobs, embeddings 없음 |
 | Ollama 호환 API (chat, generate, tags, show, pull, delete, ps, copy, create, embed) | 🟡 부분: `push` 는 501, Modelfile · template · blobs 없음 |

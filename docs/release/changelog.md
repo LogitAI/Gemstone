@@ -13,7 +13,7 @@ against earlier `develop` builds.
 ### In 1.1.0
 
 - **One serving engine** for every model, built on transformers, on upstream PyTorch or on
-  [torchnative](https://github.com/thisisthepy/torchnative) (0.1.0b11 or newer) on free-threaded
+  [torchnative](https://github.com/thisisthepy/torchnative) (0.1.0b12 or newer) on free-threaded
   Python 3.15t with the GIL off: streaming chat, continuous batching, a paged KV cache, q8_0 weights on
   torchnative, several resident models with keep-alive, and tool calling.
 - **OpenAI- and Ollama-compatible APIs** next to the app's own WebSocket chat, with an optional API key

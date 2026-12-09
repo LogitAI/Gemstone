@@ -267,7 +267,10 @@ and `Generator.set_state`, were fixed in `thisisthepy/torchnative#117` [`58bd28a
 `sys._is_gil_enabled()` is `False` and exclusive generation works, and the continuous-batching
 `index_copy_` view bottleneck was fixed in `thisisthepy/torchnative#254` (PR #338, released in `0.1.0b9`).
 On torchnative 0.1.0b10 and 0.1.0b11 all of `api/tests` passes with nothing skipped (runs 44828289290,
-44877496387); the floor is `>=0.1.0b11`.
+44877496387). The floor is `>=0.1.0b12` (#74): 0.1.0b12 brings the batch-invariance fixes the macOS
+arm64 q8_0 concurrent test needed (CPU SDPA, `thisisthepy/torchnative#466`, PR #467; arm64 decode `F.linear`,
+`thisisthepy/torchnative#464`, PR #465), its cp315t Android wheel (`thisisthepy/torchnative#477`, PR #478) and
+the decode-shaped CPU SDPA kernel (`thisisthepy/torchnative#424`); its results are to be confirmed by CI run <pending>.
 
 The tests load a real model. `GEMSTONE_TEST_MODEL` picks it (default `HuggingFaceTB/SmolLM2-135M`);
 it is read from the local Hugging Face cache and never downloaded unless

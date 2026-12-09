@@ -139,6 +139,10 @@ Result (2026-11-21): on torchnative 0.1.0b10 and 0.1.0b11 (CPython 3.15.2t, GIL 
 (`test_quantization.py`): 453 passed in runs 44828289290 and 44877496387. §2 works as designed on both
 substrates; confirming it as a decision is still the owner's (agent proposal, not confirmed).
 
+From torchnative 0.1.0b12 (the floor now): CPU SDPA (`thisisthepy/torchnative#466`, PR #467) and arm64 decode
+`F.linear` (`#464`, PR #465) are batch-invariant, and
+decode-shaped SDPA has its own CPU kernel (`#424`); results on b12 are to be confirmed by CI run <pending>.
+
 ### 7.1 Throughput baseline table (#74)
 
 Measured on CI run `44592107867` (commit `416a649`, runner `ubuntu26 20261111.82.6`, `Intel(R) Xeon(R) 6975P-C`, model `HuggingFaceTB/SmolLM2-135M`, float32, CPU, `--tokens 64`, `--attn sdpa_paged`, artifact `batching-throughput-baseline-44592107867`). Comparison between torchnative 0.1.0b9 (CPython 3.15.2t, GIL off) and upstream PyTorch 2.15.0+cpu (CPython 3.13.18):
