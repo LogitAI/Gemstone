@@ -50,3 +50,13 @@ def test_the_action_publishes_packpack_toolchain_and_the_android_runtime_from_de
     assert ":toolchain:publishToMavenLocal" in action
     assert ":python-multiplatform:publishAndroidReleasePublicationToMavenLocal" in action
     assert "actions/cache@" in action
+
+
+def test_the_job_that_builds_android_installs_uv_before_gradle_runs():
+    # toolchain's installPythonDependenciesAndroidArm64 runs `uv`; run 48243582139 failed with
+    # 'Cannot run program "uv"' because the gradle job had no setup-uv step (team leader approval, 2026-12-09).
+    text = WORKFLOW.read_text()
+    for name in GRADLE_JOBS:
+        job = _job(text, name)
+        if "testDebugUnitTest" in job:
+            assert "uses: astral-sh/setup-uv@" in _steps_before_first_gradlew(job), name
