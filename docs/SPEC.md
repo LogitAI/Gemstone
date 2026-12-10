@@ -1104,6 +1104,13 @@ release scope (owner, 2026-11-21). Tracked in #190.
 - **Implemented:** the client half, on a fake in-app engine: refreshing the model list, selecting a model
   and completing a chat send no request, and the same steps on the server transport do (the counter is
   shown to observe them).
+- **Network off, model stored (agent proposal, not confirmed (#190)).** With the network disabled and the
+  model already in local storage, a chat completes on the in-app engine. A test switch
+  (`NetworkActivity.refuseConnections`) makes the app's HTTP client refuse every request it would send,
+  HTTP or a WebSocket upgrade, after counting it. With it on, refreshing the model list, selecting the
+  model and completing a chat on the in-app transport give the reply and count no request. Tests:
+  `InAppChatTest.aChatWithTheNetworkRefusedCompletesInApp` (desktop) and
+  `AndroidInAppChatTest.aChatWithTheNetworkRefusedCompletesInApp` (Android, Robolectric).
 - **Tools without a connection (implemented; agent proposal, not confirmed).** A tool that needs the
   internet (weather, forecast, calendar events, holidays, exchange rate, web search, site search, webpage
   fetch) and could not connect (name resolution failed, connection refused, network unreachable, the
