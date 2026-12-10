@@ -270,7 +270,8 @@ On torchnative 0.1.0b10 and 0.1.0b11 all of `api/tests` passes with nothing skip
 44877496387). The floor is `>=0.1.0b12` (#74): 0.1.0b12 brings the batch-invariance fixes the macOS
 arm64 q8_0 concurrent test needed (CPU SDPA, `thisisthepy/torchnative#466`, PR #467; arm64 decode `F.linear`,
 `thisisthepy/torchnative#464`, PR #465), its cp315t Android wheel (`thisisthepy/torchnative#477`, PR #478) and
-the decode-shaped CPU SDPA kernel (`thisisthepy/torchnative#424`); its results are to be confirmed by CI run <pending>.
+the decode-shaped CPU SDPA kernel (`thisisthepy/torchnative#424`); on 0.1.0b12 all of `api/tests` passes with nothing skipped: 544 passed on Linux (run 48662241626) and
+558 on macOS arm64, the q8_0 concurrent test included (run 48651201501).
 
 The tests load a real model. `GEMSTONE_TEST_MODEL` picks it (default `HuggingFaceTB/SmolLM2-135M`);
 it is read from the local Hugging Face cache and never downloaded unless

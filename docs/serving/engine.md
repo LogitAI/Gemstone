@@ -141,7 +141,9 @@ substrates; confirming it as a decision is still the owner's (agent proposal, no
 
 From torchnative 0.1.0b12 (the floor now): CPU SDPA (`thisisthepy/torchnative#466`, PR #467) and arm64 decode
 `F.linear` (`#464`, PR #465) are batch-invariant, and
-decode-shaped SDPA has its own CPU kernel (`#424`); results on b12 are to be confirmed by CI run <pending>.
+decode-shaped SDPA has its own CPU kernel (`#424`); on b12 all of `api/tests` passes with nothing
+skipped (544 passed on Linux, run 48662241626; 558 on macOS arm64, the q8_0 concurrent test included, run
+48651201501). Throughput on b12 is in §7.1.
 
 ### 7.1 Throughput baseline table (#74)
 
@@ -152,6 +154,38 @@ Measured on CI run `44592107867` (commit `416a649`, runner `ubuntu26 20261111.82
 | c=1 | 5.3 / 5.2 / 7.4 tok/s | 34.3 / 34.1 / 52.9 tok/s |
 | c=2 | 5.2 / 8.6 / 7.6 tok/s | 34.6 / 50.3 / 53.4 tok/s |
 | c=4 | 5.2 / 15.0 / 7.5 tok/s | 34.8 / 87.1 / 54.1 tok/s |
+
+Measured again on torchnative 0.1.0b12 on CI run `48662241626` (commit `0399cd4`, runner `ubuntu26 20261207.23.1`,
+`Intel(R) Xeon(R) 6975P-C`, the same CPU model as the b9 table, same model and flags, artifact
+`batching-throughput-baseline-48662241626`). Both substrates now run on CPython 3.15.2t with the GIL off:
+torchnative 0.1.0b12 and upstream PyTorch 2.15.0+cpu. The last column is torchnative's batched tok/s
+divided by upstream's.
+
+| dtype | Concurrency | torchnative (1 request / batched / exclusive) | upstream torch (1 request / batched / exclusive) | batched ratio |
+|---|---|---|---|---|
+| float32 | c=1 | 22.5 / 22.8 / 26.1 tok/s | 29.5 / 29.5 / 34.7 tok/s | 0.77x |
+| float32 | c=2 | 21.9 / 37.9 / 25.8 tok/s | 29.8 / 57.7 / 35.0 tok/s | 0.66x |
+| float32 | c=4 | 23.0 / 66.9 / 25.0 tok/s | 29.9 / 77.7 / 35.3 tok/s | 0.86x |
+| bfloat16 | c=1 | 22.1 / 21.5 / 24.6 tok/s | 38.5 / 38.9 / 49.4 tok/s | 0.55x |
+| bfloat16 | c=2 | 22.2 / 38.4 / 24.8 tok/s | 38.3 / 54.3 / 47.6 tok/s | 0.71x |
+| bfloat16 | c=4 | 22.5 / 64.4 / 25.2 tok/s | 39.4 / 108.7 / 49.8 tok/s | 0.59x |
+
+The breakdown of §7.2 on the same run (float32, medians in ms; `engine` is 4 concurrent greedy
+requests), both rounds of the A/B alternation:
+
+| Round, substrate | `forward` prefill b1 / b4 | `forward` decode step b1 / b4 | `manager` decode step b4 | `engine` ms per step | `engine` tok/s |
+|---|---|---|---|---|---|
+| 1, torchnative | 100.4 / 164.7 | 34.0 / 43.5 | 50.8 | 58.8 | 68.0 |
+| 1, upstream | 45.8 / 70.1 | 26.9 / 41.7 | 46.0 | 48.9 | 80.5 |
+| 2, torchnative | 103.8 / 161.5 | 34.0 / 43.1 | 49.3 | 57.3 | 69.8 |
+| 2, upstream | 44.1 / 66.1 | 25.8 / 41.1 | 45.8 | 49.4 | 79.7 |
+
+From b9 to b12, torchnative's batched float32 throughput at c=4 went from 15.0 to 66.9 tok/s on the same
+CPU model. The decode step at batch 4 is now within 5% of upstream (43.5 against 41.7 ms); prefill is where
+torchnative is still behind (about 2.2x at batch 1 and 2.4x at batch 4), and bfloat16 trails upstream more
+than float32 does. CI runners vary in CPU (an AMD EPYC run of b11 gave a different ratio), so only the
+ratio within one run compares across runs. Closing the prefill and bfloat16 gaps is kernel work in
+torchnative (§3.3).
 
 ### 7.2 Breakdown of the gap (#74)
 
