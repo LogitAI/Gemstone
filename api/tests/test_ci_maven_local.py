@@ -60,3 +60,14 @@ def test_the_job_that_builds_android_installs_uv_before_gradle_runs():
         job = _job(text, name)
         if "testDebugUnitTest" in job:
             assert "uses: astral-sh/setup-uv@" in _steps_before_first_gradlew(job), name
+
+
+def test_the_job_that_builds_android_installs_the_rust_android_target_before_gradle_runs():
+    # packpack cross-builds the Rust packages (tokenizers, safetensors, hf-xet) for aarch64-linux-android; run
+    # 48627867587 failed with "error[E0463]: can't find crate for `core`" because the runner's rustup had no
+    # standard library for that target.
+    text = WORKFLOW.read_text()
+    for name in GRADLE_JOBS:
+        job = _job(text, name)
+        if "testDebugUnitTest" in job:
+            assert "rustup target add aarch64-linux-android" in _steps_before_first_gradlew(job), name

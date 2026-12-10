@@ -46,3 +46,11 @@ def test_the_skiko_script_comes_from_the_tag_of_the_compose_libraries():
     job = _job((ROOT / ".github" / "workflows" / "test.yml").read_text(), "native-desktop")
     assert re.findall(r"ref: (v1\.11\.1-ext\.\d+)", job) == [f"v{version}"]
     assert f"key: skiko-static-windows-x64-v{version}" in job
+
+
+def test_the_job_unpacks_liberica_nik_with_a_tool_windows_itself_ships():
+    """Run 48627867587 failed with 'unzip: command not found' after the windows-2025-vs2026 image moved from
+    20261129.335.1 to 20261207.335.1: unzip was an image extra. Windows' own tar.exe (bsdtar) reads zip."""
+    job = _job((ROOT / ".github" / "workflows" / "test.yml").read_text(), "native-desktop")
+    assert not re.search(r"^\s*unzip\b", job, re.M)
+    assert "/c/Windows/System32/tar.exe -xf" in job
