@@ -46,7 +46,7 @@ Approved tracked root entries (`api/tests/test_repo_layout.py` fails on anything
 |---|---|
 | `api/`, `app/` | The model-serving API (Python) and the client (Kotlin) |
 | `docs/` | Documents and the GitHub Pages guide |
-| `tools/` | Developer tooling (release sync, web bundle sync, desktop UI driver for the native-image build) |
+| `tools/` | Developer tooling (release sync, web bundle sync, desktop UI driver for the native-image build, web Korean IME check) |
 | `benchmarks/` | Measurement scripts |
 | `gradle/`, `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradlew`, `gradlew.bat` | Gradle build |
 | `pyproject.toml`, `uv.lock` | Python project (uv) and its lock: CI installs exactly the locked versions (#186) |
