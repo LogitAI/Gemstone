@@ -12,7 +12,10 @@ string|chat_error_retry|UmV0cnk=
 string|chat_message_placeholder|QXNrIG1lIGFueXRoaW5nLi4u
 string|chat_new_chat_icon_desc|U3RhcnQgbmV3IGNoYXQ=
 string|chat_option_icon_desc|Q2hhdHRpbmcgb3B0aW9ucw==
+string|chat_thinking_for|VGhpbmtpbmcgZm9yICUxJGQgcy4uLg==
+string|chat_thought_for|VGhvdWdodCBmb3IgJTEkZCBz
 string|chat_title_placeholder|TmV3IENoYXQ=
+string|chat_waiting_for_reply|V2FpdGluZyBmb3IgdGhlIHJlcGx5Li4u
 string|notifications_clear|Q2xlYXIgYWxs
 string|notifications_close|Q2xvc2U=
 string|notifications_empty|Tm8gbm90aWZpY2F0aW9ucyB5ZXQu
