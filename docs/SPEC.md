@@ -891,10 +891,15 @@ Code: `app/build.gradle.kts`, `app/src/iosMain/swift/iosApp.xcodeproj/project.pb
   cursor moved during composition ([CMP-8200](https://youtrack.jetbrains.com/issue/CMP-8200)); on
   the web, the character before the caret was removed when IME input began
   ([CMP-8607](https://youtrack.jetbrains.com/issue/CMP-8607); also
-  [CMP-8751](https://youtrack.jetbrains.com/issue/CMP-8751)). Gemstone resolves 1.9.0 on the web
-  and 1.10.0 on the desktop (S2.1). Still open upstream: IME input on Firefox with Wasm
-  ([CMP-8872](https://youtrack.jetbrains.com/issue/CMP-8872)). A test cannot drive an IME
-  composition, so the Korean input itself is checked by hand only.
+  [CMP-8751](https://youtrack.jetbrains.com/issue/CMP-8751)). Gemstone resolves the fork's
+  1.11.1-ext.6 on every target (S2.1). Still open upstream: IME input on Firefox with Wasm
+  ([CMP-8872](https://youtrack.jetbrains.com/issue/CMP-8872)). On the web in Chromium,
+  `tools/web_ime_check.py` drives a Korean composition through Chrome DevTools' IME input (with the
+  `Process` key a real IME sends) and reads the field back: `abc` + 한글 gives `abc한글`, and after
+  two Left arrows 다 lands at the caret (`abc다한글`). It runs by hand, not in CI (team leader,
+  2026-12-11); on a Compose 1.8.1 bundle it fails (`ab글`, CMP-8607), on the ext.6 bundle of test.yml
+  run 48651201501 it passes. Firefox, Safari and a real OS IME on the desktop and the web are checked
+  by hand only.
 
 ### S2.4 Layout and navigation: `implemented` · G1
 
