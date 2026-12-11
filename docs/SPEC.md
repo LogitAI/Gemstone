@@ -458,9 +458,13 @@ Unverified:
   model flips a near-tie token, so `test_q8_0_concurrent_greedy_requests_equal_sequential` fails there.
   S1.11 is kept (team leader decision, 2026-11-30); the fix is a batch-invariant arm64 decode GEMM in
   torchnative ([thisisthepy/torchnative#464](https://github.com/thisisthepy/torchnative/issues/464)),
-  and the test stays red until it ships.
-- torchnative: `test_batching.py` passes on torchnative 0.1.0b10 and 0.1.0b11 (runs 44828289290,
-  44877496387); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
+  and the test stays red until it ships. torchnative 0.1.0b12 (the new floor) brings both fixes this
+  test needed: arm64 decode `F.linear` (#464, PR #465) and CPU SDPA batch invariance
+  ([thisisthepy/torchnative#466](https://github.com/thisisthepy/torchnative/issues/466), PR #467), and the
+  decode-shaped CPU SDPA kernel (#424); with it the test passes on macOS arm64
+  (run 48651201501, `pytest-macos-315t`: 558 passed).
+- torchnative: `test_batching.py` passes on torchnative 0.1.0b10, 0.1.0b11 and 0.1.0b12 (runs 44828289290,
+  44877496387, 48662241626); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
 - Prefix sharing in continuous batching (`allow_block_sharing`) stays off, so that stateless
   server requests (OpenAI S1.10, Ollama S1.15) never depend on earlier requests and keep the
   reproducibility guarantees of S1.11 and S1.12. The chat app's stateful WebSocket sessions reuse

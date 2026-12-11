@@ -32,7 +32,7 @@ cuda = [
     "torch",
 ]  # the same torch from the CUDA index ([tool.uv.sources]); no version pin either
 torchnative = [
-    "torchnative>=0.1.0b11",  # continuous batching (index_copy_ on views, torchnative#254) and the skinny gemm (#74); all api/tests pass on it (run 44877496387)
+    "torchnative>=0.1.0b12",  # b12: batch-invariant CPU SDPA and arm64 decode linear (torchnative#466, #464) and the decode-shaped CPU SDPA kernel (#424); b11 passed all api/tests (run 44877496387), b12 passed all api/tests (Linux run 48662241626, macOS arm64 run 48651201501)
 ]
 
 
