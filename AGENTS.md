@@ -396,3 +396,15 @@ files should simply be written with LF. `docs/build/` is tracked (an exception i
 `PROJECT.md`, `docs/INTENT.md`, `docs/SPEC.md`); those links are dead on `main`.
 
 There is no `CLAUDE.md`: Claude Code reads `AGENTS.md` directly. Do not add one.
+
+## 18. No upstream code in the repository
+
+(Owner directive, 2026-12-12.)
+
+- Do not copy another project's source into this repository. No vendoring.
+- The one exception is code we have to patch. Keep only the part that is patched, never a whole
+  tree, and record the reason beside it: the owner's instruction, quoted, or why the patch is needed.
+- Outside code is used as a package or a binary dependency: pip, Maven or Gradle, crates.io, or a
+  prebuilt distribution.
+- When vendoring looks necessary, raise it with the team leader as "Decision needed" before
+  implementing anything.
