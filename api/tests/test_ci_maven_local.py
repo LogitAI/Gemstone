@@ -71,3 +71,38 @@ def test_the_job_that_builds_android_installs_the_rust_android_target_before_gra
         job = _job(text, name)
         if "testDebugUnitTest" in job:
             assert "rustup target add aarch64-linux-android" in _steps_before_first_gradlew(job), name
+
+
+# typedpythonCheck is on for 1.0 (team leader, 2026-12-12, #297): toolchain 1.0.0's default gate artifact is
+# `org.thisisthepy:python-multiplatform-ksp:3.15.0:typedpython-gate@zip` (toolchain SPEC 1.18), resolved leniently
+# from the app's repositories. Without it in mavenLocal, or with the filter refusing it, the check is skipped.
+SETTINGS = ROOT / "settings.gradle.kts"
+GATE_MODULE = "python-multiplatform-ksp"
+
+
+def test_the_action_publishes_the_typedpython_gate_with_the_android_runtime():
+    action = ACTION.read_text()
+    step = action[action.index("name: Publish the Python Multiplatform runtime"):]
+    assert f":{GATE_MODULE}:publishMavenPublicationToMavenLocal" in step
+    # A cache saved before the gate was published holds the same three develop heads; the key must differ from it.
+    assert "key: thisisthepy-m2-gate-" in action
+
+
+def test_the_mavenlocal_filter_admits_the_typedpython_gate_module():
+    text = SETTINGS.read_text()
+    block = text[text.index("dependencyResolutionManagement"):]
+    block = block[block.index("mavenLocal {"):block.index("maven {", block.index("mavenLocal {") + 1)]
+    patterns = re.findall(r'includeModuleByRegex\("org\\\\\.thisisthepy", "([^"]+)"\)', block)
+    assert any(re.fullmatch(p, GATE_MODULE) for p in patterns), patterns
+    for module in ("python-multiplatform", "python-multiplatform-android"):
+        assert any(re.fullmatch(p, module) for p in patterns), module
+
+
+def test_the_job_that_publishes_the_gate_installs_uv_before_the_action():
+    # python-multiplatform-ksp's gate_bundle.py builds the typedpython wheel with `uv build`.
+    text = WORKFLOW.read_text()
+    for name in GRADLE_JOBS:
+        job = _job(text, name)
+        if 'android: "true"' in job:
+            before = job[:job.index("uses: ./.github/actions/thisisthepy-maven-local")]
+            assert "uses: astral-sh/setup-uv@" in before, name

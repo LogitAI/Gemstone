@@ -2,7 +2,9 @@ name: thisisthepy artifacts in mavenLocal
 description: >
   Builds the unpublished thisisthepy artifacts the app resolves from mavenLocal (settings.gradle.kts):
   packpack (pypackpack), the toolchain Gradle plugin `org.thisisthepy.python.multiplatform` (toolchain), and,
-  when `android` is true, the Python Multiplatform runtime for Android. Each is checked out at its develop branch
+  when `android` is true, the Python Multiplatform runtime for Android and python-multiplatform-ksp with its
+  `typedpython-gate` zip, the gate toolchain's typedpythonCheck installs (team leader, 2026-12-12, #297: turned on
+  for 1.0; the zip is built with `uv build`, so the job installs uv first). Each is checked out at its develop branch
   and published with publishToMavenLocal. ~/.m2 is cached, keyed on the three develop heads.
   Team leader decision, 2026-12-05 (#291, #292): option B, "test.yml에서 PythonMultiplatform develop 체크아웃 후
   publishToMavenLocal(캐시 사용)". It stays: owner, 2026-12-11, via the team leader, nothing is published to Maven
@@ -10,7 +12,7 @@ description: >
 
 inputs:
   android:
-    description: Also publish the Python Multiplatform runtime (Android variant), for jobs that build androidMain.
+    description: Also publish the Python Multiplatform runtime (Android variant) and the TypedPython gate, for jobs that build androidMain.
     default: "false"
 
 runs:
@@ -31,7 +33,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.m2/repository/org/thisisthepy
-        key: thisisthepy-m2-${{ runner.os }}-android${{ inputs.android }}-${{ steps.heads.outputs.pypackpack }}-${{ steps.heads.outputs.toolchain }}-${{ inputs.android == 'true' && steps.heads.outputs.python_multiplatform || 'none' }}
+        key: thisisthepy-m2-gate-${{ runner.os }}-android${{ inputs.android }}-${{ steps.heads.outputs.pypackpack }}-${{ steps.heads.outputs.toolchain }}-${{ inputs.android == 'true' && steps.heads.outputs.python_multiplatform || 'none' }}
 
     - name: Check out pypackpack, toolchain and Python Multiplatform at develop
       if: steps.cache.outputs.cache-hit != 'true'
@@ -52,11 +54,12 @@ runs:
         cd "$RUNNER_TEMP/thisisthepy/pypackpack" && ./gradlew --console=plain --no-configuration-cache :packpack:publishToMavenLocal
         cd "$RUNNER_TEMP/thisisthepy/toolchain" && ./gradlew --console=plain --no-configuration-cache :toolchain:publishToMavenLocal
 
-    - name: Publish the Python Multiplatform runtime (Android)
+    - name: Publish the Python Multiplatform runtime (Android) and the TypedPython gate
       if: steps.cache.outputs.cache-hit != 'true' && inputs.android == 'true'
       shell: bash
       run: |
         cd "$RUNNER_TEMP/thisisthepy/python-multiplatform"
         ./gradlew --console=plain --no-configuration-cache \
           :python-multiplatform:publishKotlinMultiplatformPublicationToMavenLocal \
-          :python-multiplatform:publishAndroidReleasePublicationToMavenLocal
+          :python-multiplatform:publishAndroidReleasePublicationToMavenLocal \
+          :python-multiplatform-ksp:publishMavenPublicationToMavenLocal
