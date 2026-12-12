@@ -19,10 +19,11 @@ pluginManagement {
                 mavenPom()
             }
         }
-        // feat/42-android-jit only (leader Decision 5, 2026-11-25): toolchain's Gradle plugin and packpack are
-        // unpublished, so they resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in toolchain).
-        // Nothing else may come from there. This branch merges when toolchain 1.0.0 and PMP 3.15.0 are on Maven
-        // Central, and this block goes then (owner, 2026-11-22: "배포된 아티팩트로").
+        // toolchain's Gradle plugin and packpack resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in
+        // toolchain; in CI the thisisthepy-maven-local action). Owner, 2026-12-11, via the team leader: nothing is
+        // published to Maven Central, everything thisisthepy builds is consumed from mavenLocal (this replaces the
+        // owner's 2026-11-22 "배포된 아티팩트로" plan of dropping this block once they were on Central).
+        // Nothing else may come from there.
         mavenLocal {
             content { includeGroupAndSubgroups("org.thisisthepy.python") }
         }
@@ -51,10 +52,11 @@ dependencyResolutionManagement {
                 mavenPom()
             }
         }
-        // feat/42-android-jit only (leader Decision 5, 2026-11-25): toolchain's Gradle plugin and packpack are
-        // unpublished, so they resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in toolchain).
-        // Nothing else may come from there. This branch merges when toolchain 1.0.0 and PMP 3.15.0 are on Maven
-        // Central, and this block goes then (owner, 2026-11-22: "배포된 아티팩트로").
+        // toolchain's Gradle plugin and packpack resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in
+        // toolchain; in CI the thisisthepy-maven-local action). Owner, 2026-12-11, via the team leader: nothing is
+        // published to Maven Central, everything thisisthepy builds is consumed from mavenLocal (this replaces the
+        // owner's 2026-11-22 "배포된 아티팩트로" plan of dropping this block once they were on Central).
+        // Nothing else may come from there.
         mavenLocal {
             content {
                 includeGroupAndSubgroups("org.thisisthepy.python")
