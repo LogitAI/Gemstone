@@ -11,13 +11,21 @@ pluginManagement {
             }
         }
         mavenCentral {
-            // `org.thisisthepy.compose.*:1.11.1-ext.2` POMs on Maven Central omit Gradle's
+            // `org.thisisthepy.compose.*:1.11.1-ext.2` POMs on Maven Central (ext.5 carries the marker) omit Gradle's
             // `published-with-gradle-metadata` marker comment, so Gradle must be told to read `.module`
             // metadata alongside `.pom` to resolve KMP platform variants and plugin runtime elements.
             metadataSources {
                 gradleMetadata()
                 mavenPom()
             }
+        }
+        // toolchain's Gradle plugin and packpack resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in
+        // toolchain; in CI the thisisthepy-maven-local action). Owner, 2026-12-11, via the team leader: nothing is
+        // published to Maven Central, everything thisisthepy builds is consumed from mavenLocal (this replaces the
+        // owner's 2026-11-22 "배포된 아티팩트로" plan of dropping this block once they were on Central).
+        // Nothing else may come from there.
+        mavenLocal {
+            content { includeGroupAndSubgroups("org.thisisthepy.python") }
         }
         gradlePluginPortal()
         maven {
@@ -36,12 +44,24 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral {
-            // `org.thisisthepy.compose.*:1.11.1-ext.2` POMs on Maven Central omit Gradle's
+            // `org.thisisthepy.compose.*:1.11.1-ext.2` POMs on Maven Central (ext.5 carries the marker) omit Gradle's
             // `published-with-gradle-metadata` marker comment, so Gradle must be told to read `.module`
             // metadata alongside `.pom` to resolve KMP platform variants and plugin runtime elements.
             metadataSources {
                 gradleMetadata()
                 mavenPom()
+            }
+        }
+        // toolchain's Gradle plugin and packpack resolve from mavenLocal (`./gradlew :toolchain:publishToMavenLocal` in
+        // toolchain; in CI the thisisthepy-maven-local action). Owner, 2026-12-11, via the team leader: nothing is
+        // published to Maven Central, everything thisisthepy builds is consumed from mavenLocal (this replaces the
+        // owner's 2026-11-22 "배포된 아티팩트로" plan of dropping this block once they were on Central).
+        // Nothing else may come from there.
+        mavenLocal {
+            content {
+                includeGroupAndSubgroups("org.thisisthepy.python")
+                // PMP's runtime (`PythonBootstrap`), unpublished too (#42 device load check)
+                includeModuleByRegex("org\\.thisisthepy", "python-multiplatform(-android)?")
             }
         }
         maven {
