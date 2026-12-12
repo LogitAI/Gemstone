@@ -105,13 +105,14 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # toolchain's installPythonDependenciesAndroidArm64 (run by testDebugUnitTest) calls uv (run 48243582139), and
+      # the action builds python-multiplatform-ksp's typedpython-gate zip with `uv build` (#297), so uv comes first.
+      - uses: astral-sh/setup-uv@v6
+
       # Unpublished thisisthepy artifacts the app resolves from mavenLocal (team leader, 2026-12-05).
       - uses: ./.github/actions/thisisthepy-maven-local
         with:
           android: "true"
-
-      # toolchain's installPythonDependenciesAndroidArm64 (run by testDebugUnitTest) calls uv (run 48243582139).
-      - uses: astral-sh/setup-uv@v6
 
       # packpack cross-builds tokenizers, safetensors and hf-xet for aarch64-linux-android, which needs that
       # target's standard library in rustup (run 48627867587: "can't find crate for `core`").

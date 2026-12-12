@@ -60,8 +60,10 @@ dependencyResolutionManagement {
         mavenLocal {
             content {
                 includeGroupAndSubgroups("org.thisisthepy.python")
-                // PMP's runtime (`PythonBootstrap`), unpublished too (#42 device load check)
-                includeModuleByRegex("org\\.thisisthepy", "python-multiplatform(-android)?")
+                // PMP's runtime (`PythonBootstrap`), unpublished too (#42 device load check), and
+                // python-multiplatform-ksp, whose `typedpython-gate` zip toolchain's typedpythonCheck resolves
+                // (team leader, 2026-12-12, #297)
+                includeModuleByRegex("org\\.thisisthepy", "python-multiplatform(-android|-ksp)?")
             }
         }
         maven {
