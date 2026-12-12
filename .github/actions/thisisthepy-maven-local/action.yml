@@ -52,6 +52,13 @@ runs:
         cd "$RUNNER_TEMP/thisisthepy/pypackpack" && ./gradlew --console=plain --no-configuration-cache :packpack:publishToMavenLocal
         cd "$RUNNER_TEMP/thisisthepy/toolchain" && ./gradlew --console=plain --no-configuration-cache :toolchain:publishToMavenLocal
 
+    # python-multiplatform's build applies the fork's Compose Gradle plugins 1.13.0-rc01-ext.2, which
+    # Maven Central does not carry (python-multiplatform#349). Its own action builds them into
+    # mavenLocal from compose-multiplatform-extended, cached per commit.
+    - name: The fork's Compose Gradle plugins in mavenLocal
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.android == 'true'
+      uses: thisisthepy/python-multiplatform/.github/actions/compose-plugins-local@develop
+
     - name: Publish the Python Multiplatform runtime (Android)
       if: steps.cache.outputs.cache-hit != 'true' && inputs.android == 'true'
       shell: bash
