@@ -30,10 +30,11 @@ runtime-android = "1.10.6"
 ktor = "3.4.2"
 robolectric = "4.18.1"
 
-# toolchain's Gradle plugin (`python { }`), unpublished: mavenLocal on feat/42-android-jit only (settings.gradle.kts)
-python-toolchain = "1.0.0-alpha"
-# PMP runtime: the stable 3.15.0 (python-multiplatform#622; alpha03 is gone from PMP develop). Not on Maven
-# Central yet, so it resolves from mavenLocal, where CI's thisisthepy-maven-local action publishes PMP develop.
+# toolchain's Gradle plugin (`python { }`): 1.0.0, the version toolchain develop publishes. Like PMP below it resolves
+# from mavenLocal only (owner, 2026-12-11, via the team leader: no Maven Central publishing, everything from mavenLocal);
+# CI's thisisthepy-maven-local action publishes toolchain, packpack and PMP develop there (settings.gradle.kts).
+python-toolchain = "1.0.0"
+# PMP runtime: the stable 3.15.0 (python-multiplatform#622; alpha03 is gone from PMP develop), from mavenLocal.
 python-multiplatform = "3.15.0"
 
 [libraries]

@@ -5,8 +5,8 @@ description: >
   when `android` is true, the Python Multiplatform runtime for Android. Each is checked out at its develop branch
   and published with publishToMavenLocal. ~/.m2 is cached, keyed on the three develop heads.
   Team leader decision, 2026-12-05 (#291, #292): option B, "test.yml에서 PythonMultiplatform develop 체크아웃 후
-  publishToMavenLocal(캐시 사용)"; Maven Central (#377) carries only PMP 3.15.0 stable. This action goes when
-  toolchain 1.0.0 and PMP 3.15.0 are on Maven Central, together with the mavenLocal blocks in settings.gradle.kts.
+  publishToMavenLocal(캐시 사용)". It stays: owner, 2026-12-11, via the team leader, nothing is published to Maven
+  Central and everything thisisthepy builds (PMP 3.15.0, toolchain 1.0.0, packpack 1.0.0) is consumed from mavenLocal.
 
 inputs:
   android:
