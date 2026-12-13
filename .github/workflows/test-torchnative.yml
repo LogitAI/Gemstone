@@ -238,6 +238,19 @@ jobs:
               echo '```'
               echo
             done
+            # bfloat16 is the dtype transformers loads this checkpoint in, so it is the
+            # default serving path. One round: the per-operator times of a decode step
+            # are what thisisthepy/torchnative#510 asks for, not a second A/B.
+            echo "#### bfloat16, torchnative"
+            echo '```'
+            uv run --no-sync python benchmarks/batching_breakdown.py --dtype bfloat16 --tokens 64 --attn sdpa_paged --round 1 --json "$RUNNER_TEMP/bench-74/breakdown/torchnative-bf16.json"
+            echo '```'
+            echo
+            echo "#### bfloat16, upstream PyTorch (3.15t, CPU)"
+            echo '```'
+            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/upstream-venv" uv run --no-sync python benchmarks/batching_breakdown.py --dtype bfloat16 --tokens 64 --attn sdpa_paged --round 1 --json "$RUNNER_TEMP/bench-74/breakdown/upstream-bf16.json"
+            echo '```'
+            echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
           python3 - << 'EOF'
@@ -251,7 +264,7 @@ jobs:
               "image_os": os.environ.get("ImageOS", "unknown"),
               "image_version": os.environ.get("ImageVersion", "unknown"),
               "cpu_model": os.popen("grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs").read().strip() or "unknown",
-              "order": ["torchnative-r1", "upstream-r1", "torchnative-r2", "upstream-r2"],
+              "order": ["torchnative-r1", "upstream-r1", "torchnative-r2", "upstream-r2", "torchnative-bf16", "upstream-bf16"],
               "runs": {}
           }
           for fname in sorted(os.listdir(dir_path)):
