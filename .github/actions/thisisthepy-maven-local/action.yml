@@ -66,4 +66,4 @@ runs:
         cd "$RUNNER_TEMP/thisisthepy/python-multiplatform"
         ./gradlew --console=plain --no-configuration-cache \
           :python-multiplatform:publishKotlinMultiplatformPublicationToMavenLocal \
-          :python-multiplatform:publishAndroidReleasePublicationToMavenLocal
+          :python-multiplatform:publishAndroidPublicationToMavenLocal
