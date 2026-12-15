@@ -1,11 +1,11 @@
 [project]
 name = "gemstone"
-version = "1.0.0"
+version = "1.1.0"
 description = "This is a open-source multi-platform AI Chat UI written with Compose Multiplatform."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE.md"]
-requires-python = ">=3.13"  # torchnative: free-threaded 3.15t; upstream torch: 3.13 (no 3.15 wheels on macOS)
+requires-python = ">=3.13"  # the standard interpreter is free-threaded 3.15t for torchnative and upstream torch (#177, #178)
 dependencies = [
     "uvicorn>=0.34.2",
     "fastapi>=0.115.12",
@@ -15,20 +15,24 @@ dependencies = [
     "python-dotenv>=1.1.0",
     "requests>=2.32",  # utils/web_search.py
     "huggingface_hub>=0.31.2",
-    "transformers>=5.18",  # the continuous-batching API the engine uses was read and tested against 5.18
+    "transformers>=5.19",  # continuous batching under the plain `sdpa` name (5.19); tested through 5.23
     "psutil>=7.0",  # transformers sizes the paged KV cache on CPU from psutil; without it continuous batching cannot start
 ]
 
 
 # The serving engine runs on whatever `import torch` resolves to. Pick exactly one substrate:
-#   uv sync --extra torch          upstream PyTorch
+#   uv sync --extra torch          upstream PyTorch (CPU wheels on Windows and Linux)
+#   uv sync --extra cuda           upstream PyTorch with CUDA 13.2 (Windows and Linux; GEMSTONE_DEVICE=cuda, #164)
 #   uv sync --extra torchnative    torchnative, which replaces `import torch` and cannot coexist with it
 [project.optional-dependencies]
 torch = [
     "torch",
 ]  # !do not add version-specfic torch here!
+cuda = [
+    "torch",
+]  # the same torch from the CUDA index ([tool.uv.sources]); no version pin either
 torchnative = [
-    "torchnative>=0.1.0b6",  # first release with cp315t wheels (free-threaded 3.15t, #177)
+    "torchnative>=0.1.0b12",  # b12: batch-invariant CPU SDPA and arm64 decode linear (torchnative#466, #464) and the decode-shaped CPU SDPA kernel (#424); b11 passed all api/tests (run 44877496387), b12 passed all api/tests (Linux run 48662241626, macOS arm64 run 48651201501)
 ]
 
 
@@ -40,20 +44,27 @@ dev = [
 
 
 [tool.uv]
+# The oldest uv that accepts uv.lock with `--locked` (checked 2026-11-30: 0.7.0 and 0.8.0 pass, 0.6.0 fails).
+# No `prerelease` setting: uv only records a non-default mode in some versions, so uv 0.9.18 failed
+# `--locked` on a lock written by 0.12 (#164 device run). torchnative is allowed by its explicit
+# pre-release specifier.
+required-version = ">=0.7.0"
 conflicts = [
     [
         { extra = "torch" },
         { extra = "torchnative" },
+        { extra = "cuda" },
     ],
 ]
-prerelease = "if-necessary"
 
 
-# The engine runs on CPU (CUDA is planned for M4 as a `cuda` extra), so Windows and Linux take the
-# PyTorch CPU wheels instead of multi-GB CUDA builds; macOS uses the PyPI default (CPU/MPS).
+# `--extra torch` takes the PyTorch CPU wheels on Windows and Linux instead of multi-GB CUDA builds;
+# `--extra cuda` takes the CUDA 13.2 wheels there (SPEC S1.17, #164). macOS uses the PyPI default
+# (CPU/MPS) for both.
 [tool.uv.sources]
 torch = [
-    { index = "pytorch-cpu", marker = "platform_system == 'Windows' or platform_system == 'Linux'" },
+    { index = "pytorch-cpu", marker = "platform_system == 'Windows' or platform_system == 'Linux'", extra = "torch" },
+    { index = "pytorch-cu132", marker = "platform_system == 'Windows' or platform_system == 'Linux'", extra = "cuda" },
 ]
 
 
@@ -63,12 +74,21 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+
 [tool.pytest.ini_options]
 testpaths = ["api/tests"]
 pythonpath = ["."]
 # Real-model tests are heavy and the machine is shared: they run in CI (`-m "real_model or not real_model"`),
 # not by default. `api/tests/conftest.py` marks every test that uses the `engine` fixture.
 addopts = ["-m", "not real_model"]
+# A transformers deprecation of an API the engine calls is a failure, not a warning to read later
+# (#164 device run: the `paged|` prefix, removed after transformers 5.23).
+filterwarnings = ["error:The `paged|` prefix:FutureWarning"]
 markers = [
     "real_model: loads or downloads a real model (deselected by default; CI runs it)",
     "needs_batching: needs continuous batching; skipped (reason given) on torchnative when engine.batching is False, never skipped on upstream PyTorch",

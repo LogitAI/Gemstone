@@ -96,12 +96,13 @@ class OutputParser:
     """
     Splits the engine's raw text stream into content, thinking and tool calls.
 
-    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) leaves
-    the `<think>` block in the content as the model wrote it.
+    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) lets the
+    template's default decide whether the model thinks, and any `<think>` block it writes is returned
+    as `thinking` too, as Ollama does (#270).
     """
 
     def __init__(self, think: Optional[bool]):
-        self.think = think
+        self.think = think is not False
         self.state = "content"
         self.buffer = ""
         self.strip_next = False
@@ -119,8 +120,6 @@ class OutputParser:
                     self.buffer = self.buffer[i + len(tag):]
                     if tag == THINK:
                         self.state = "think"
-                        if self.think is None:
-                            events.append(("content", THINK))
                     else:
                         self.state = "tool"
                     continue
@@ -135,10 +134,7 @@ class OutputParser:
                     self._thinking(events, self.buffer[:i])
                     self.buffer = self.buffer[i + len(end):]
                     self.state = "content"
-                    if self.think is None:
-                        events.append(("content", THINK_END))
-                    else:
-                        self.strip_next = True
+                    self.strip_next = True
                     continue
                 keep = _held_suffix(self.buffer, (THINK_END,))
                 self._thinking(events, self.buffer[:len(self.buffer) - keep])
@@ -173,9 +169,7 @@ class OutputParser:
     def _thinking(self, events, text):
         if not text:
             return
-        if self.think is None:
-            events.append(("content", text))
-        elif self.think:
+        if self.think:
             events.append(("thinking", text))
 
     @staticmethod
@@ -236,7 +230,7 @@ def _engine_kwargs(options) -> tuple:
     return kwargs, list(stop)
 
 
-def _count_tokens(engine, text: str) -> Optional[int]:
+def _count_tokens_sync(engine, text: str) -> Optional[int]:
     tokenizer = getattr(engine, "tokenizer", None)
     if tokenizer is None:
         return None
@@ -246,12 +240,16 @@ def _count_tokens(engine, text: str) -> Optional[int]:
         return None
 
 
+async def _count_tokens(engine, text: str) -> Optional[int]:
+    return await run_in_threadpool(_count_tokens_sync, engine, text)
+
+
 def _template_kwargs(think: Optional[bool]) -> dict:
     """ `think` -> the chat template's `enable_thinking` (Qwen3 and others); unset leaves the template's default. """
     return {} if think is None else {"chat_template_kwargs": {"enable_thinking": think}}
 
 
-def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[int]:
+def _prompt_tokens_sync(engine, messages, tools, template_kwargs=None) -> Optional[int]:
     tokenizer = getattr(engine, "tokenizer", None)
     if tokenizer is None:
         return None
@@ -261,7 +259,11 @@ def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[in
             add_generation_prompt=True, tokenize=False, **(template_kwargs or {}))
     except Exception:
         return None
-    return _count_tokens(engine, prompt)
+    return _count_tokens_sync(engine, prompt)
+
+
+async def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[int]:
+    return await run_in_threadpool(_prompt_tokens_sync, engine, messages, tools, template_kwargs)
 
 
 def _clean_messages(messages) -> list:
@@ -294,7 +296,7 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
     chunks = None
     try:
         template = _template_kwargs(think)
-        prompt_eval_count = _prompt_tokens(engine, messages, tools, template.get("chat_template_kwargs"))
+        prompt_eval_count = _prompt_tokens_sync(engine, messages, tools, template.get("chat_template_kwargs"))
         chunks = engine(messages, tools=tools or None, cancel=cancel, **template, **kwargs)
         for chunk in chunks:
             if first_token is None:
@@ -310,7 +312,7 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
         yield from parser.flush()
         chunks.close()
         end = time.perf_counter()
-        eval_count = _count_tokens(engine, "".join(raw))
+        eval_count = _count_tokens_sync(engine, "".join(raw))
         max_new = kwargs.get("max_new_tokens", 0)
         reason = "length" if (not stop_filter.hit and eval_count is not None and 0 < max_new <= eval_count) else "stop"
         first = first_token or end
@@ -604,10 +606,14 @@ async def ps():
     models = []
     for entry in _registry().loaded():
         info = entry["info"]
+        details = info.details() if info else {}
+        if entry.get("quantization"):
+            details["quantization_level"] = entry["quantization"].upper()
+        on_gpu = entry.get("device", "cpu").split(":")[0] in ("cuda", "mps")
         models.append(dict(
             name=entry["hf_id"], model=entry["hf_id"], size=entry["size"],
-            digest=info.digest if info else "", details=info.details() if info else {},
-            expires_at=entry["expires_at"], size_vram=0,
+            digest=info.digest if info else "", details=details,
+            expires_at=entry["expires_at"], size_vram=entry["size"] if on_gpu else 0,
         ))
     return {"models": models}
 
@@ -797,7 +803,10 @@ async def _embed(body: dict, inputs: List[str]) -> tuple:
         if embed is None:
             raise _NotImplemented(f"model '{name}' cannot produce embeddings")
         vectors = await run_in_threadpool(embed, inputs, truncate) if inputs else []
-        count = sum(_count_tokens(lease.engine, text) or 0 for text in inputs)
+        count = 0
+        for text in inputs:
+            c = await _count_tokens(lease.engine, text)
+            count += c or 0
     finally:
         reg.release(lease)
     return vectors, count, lease.load_duration

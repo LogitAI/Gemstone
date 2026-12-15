@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WASM Cross-Origin Isolation Check</title>
+  <script src="coi-serviceworker.js"></script>
+</head>
+<body>
+  <pre id="coi-status">Checking cross-origin isolation...</pre>
+  <script>
+    (function () {
+      var status = document.getElementById("coi-status");
+      var isolated = self.crossOriginIsolated === true;
+      var hasSab = typeof SharedArrayBuffer === "function";
+      if (isolated && hasSab) {
+        status.textContent = "OK: self.crossOriginIsolated is true and SharedArrayBuffer is available.";
+      } else {
+        var msg = "ERROR: self.crossOriginIsolated is " + self.crossOriginIsolated +
+          " (SharedArrayBuffer: " + typeof SharedArrayBuffer + "). " +
+          "A page that is not cross-origin isolated cannot start the threaded CPython 3.15t runtime. " +
+          "Configure Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp " +
+          "(or credentialless), or load " + "coi-serviceworker.js" + " before the app bundle.";
+        status.textContent = msg;
+        console.error(msg);
+      }
+    })();
+  </script>
+</body>
+</html>

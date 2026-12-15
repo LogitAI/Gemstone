@@ -1,0 +1,3 @@
+# numpy 2.5.5's Meson build runs a program to detect the long double format, which a cross build
+# cannot do ("Unknown long double format of size: 16"). The patch names aarch64 Android's format (#42).
+patches = ["patches/numpy-android-arm64-longdouble.patch"]

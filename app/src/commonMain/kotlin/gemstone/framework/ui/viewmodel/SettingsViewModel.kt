@@ -50,14 +50,18 @@ object SettingsViewModel {
 
     /** Saves and closes, or keeps the dialog open with the error. A change applies at once. */
     fun save() {
-        val before = serverSettings.address to serverSettings.apiKey
+        val before = Triple(serverSettings.addressText, serverSettings.address, serverSettings.apiKey)
         error = serverSettings.save(addressInput, apiKeyInput)
         if (error != null) return
         themeSettings.save(themeInput, colorSetInput)
         dialogOpen = false
-        if (before != serverSettings.address to serverSettings.apiKey) {
+        if (before != Triple(serverSettings.addressText, serverSettings.address, serverSettings.apiKey)) {
+            // An empty address means the in-app transport where the platform has one (SPEC S3.1)
+            val previous = gemstone.framework.network.ChatTransports.active
+            gemstone.framework.network.ChatTransports.selectFor(serverSettings.addressText)
+            if (previous !== gemstone.framework.network.ChatTransports.active) previous.forgetSession()
             // The session belongs to the old server; the model list comes from the new one
-            webSocketClient.forgetSession()
+            gemstone.framework.network.ChatTransports.active.forgetSession()
             AIModelViewModel.refreshAIModels()
         }
     }

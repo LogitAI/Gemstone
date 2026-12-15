@@ -203,13 +203,31 @@ def test_chat_passes_tool_calls_through_without_running_them(setup, monkeypatch)
     assert ran == []  # Gemstone does not execute the tool
 
 
-def test_chat_think_false_hides_reasoning_and_unset_keeps_it_raw(setup):
+def test_chat_think_false_hides_reasoning(setup):
     setup["script"]["chunks"] = ["<think>", "hmm", "</think>", "\n\nYes."]
     msg = [{"role": "user", "content": "Q"}]
     hidden = setup["client"].post("/api/chat", json={"model": "qwen3", "messages": msg, "stream": False, "think": False}).json()
     assert hidden["message"] == {"role": "assistant", "content": "Yes."}
-    raw = setup["client"].post("/api/chat", json={"model": "qwen3", "messages": msg, "stream": False}).json()
-    assert raw["message"]["content"] == "<think>hmm</think>\n\nYes."
+
+
+def test_think_unset_returns_the_block_as_thinking_not_content(setup):
+    # #270: with think unset the template's default applies, and a <think> block the model wrote
+    # goes to thinking, as Ollama does; content never carries the tags.
+    setup["script"]["chunks"] = ["<think>", "a", "</think>", "b"]
+    client = setup["client"]
+    chat = {"model": "qwen3", "messages": [{"role": "user", "content": "Q"}]}
+    single = client.post("/api/chat", json={**chat, "stream": False}).json()
+    assert single["message"]["thinking"] == "a" and single["message"]["content"] == "b"
+    lines = ndjson(client.post("/api/chat", json=chat))
+    assert "".join(l["message"].get("thinking", "") for l in lines) == "a"
+    assert "".join(l["message"]["content"] for l in lines) == "b"
+    gen = {"model": "qwen3", "prompt": "Q"}
+    single = client.post("/api/generate", json={**gen, "stream": False}).json()
+    assert single["thinking"] == "a" and single["response"] == "b"
+    lines = ndjson(client.post("/api/generate", json=gen))
+    assert "".join(l.get("thinking", "") for l in lines) == "a"
+    assert "".join(l["response"] for l in lines) == "b"
+    assert all("enable_thinking" not in str(c.get("chat_template_kwargs")) for c in setup["engines"][QWEN].calls)
 
 
 def test_chat_forwards_options_to_the_engine(setup):
