@@ -48,7 +48,7 @@ def test_the_action_publishes_packpack_toolchain_and_the_android_runtime_from_de
         assert f"-b develop https://github.com/thisisthepy/{repo}.git" in action, repo
     assert ":packpack:publishToMavenLocal" in action
     assert ":toolchain:publishToMavenLocal" in action
-    assert ":python-multiplatform:publishAndroidReleasePublicationToMavenLocal" in action
+    assert ":python-multiplatform:publishAndroidPublicationToMavenLocal" in action
     assert "actions/cache@" in action
 
 
