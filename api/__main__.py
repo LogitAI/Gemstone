@@ -20,6 +20,7 @@ def main(argv):
     settings.configure_logging()
     try:  # SPEC S1.17: a malformed device stops the server before it binds
         settings.serving_device()
+        settings.speculation()
     except ValueError as e:
         sys.exit(str(e))
     config = security.resolve_server_config(argv)

@@ -23,7 +23,7 @@ from typing import Iterator, List, Optional, Union
 
 from . import registry as registry_module
 from .models.config import ChatHistory
-from .registry import DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, model_class_for, parse_bytes
+from .registry import DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, model_class_for, parse_bytes
 
 
 EOS = "<EOS>"
@@ -34,17 +34,18 @@ _configured: Optional[Registry] = None
 
 def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, None] = None,
               max_loaded: int = 1, threads: Optional[int] = None, device: Optional[str] = None,
-              quantization: Optional[str] = None, engine_class=None) -> Registry:
+              quantization: Optional[str] = None, speculation: Optional[str] = None, engine_class=None) -> Registry:
     """
     The registry `models()` and `chat()` use from now on (SPEC S3.1). `models_dir` is laid out like
     `HF_HOME` (repositories in `hub/`, derived models in `gemstone/aliases.json`); None keeps the
     default Hugging Face cache. `max_memory` is bytes or a size such as "3GB" (0 = no budget).
     `threads` sets torch's intra-op thread count. `device` and `quantization` are the engine options;
-    a model class's own options win. A malformed value raises ValueError naming the setting, and the
+    a model class's own options win. `speculation` is off (default), on or auto (SPEC S1.18). A malformed value raises ValueError naming the setting, and the
     earlier configuration stays. The earlier registry's models are unloaded. `engine_class` replaces
     `engine.Engine` (tests).
     """
-    from .settings import parse_device
+    from .settings import parse_device, parse_speculation
+    speculation = parse_speculation(speculation, "speculation")
     device = parse_device(device, "device")
     try:
         memory = 0 if max_memory is None else max(0, parse_bytes(max_memory))
@@ -59,18 +60,22 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
     aliases = AliasStore(os.path.join(models_dir, "gemstone", "aliases.json")) if models_dir is not None else None
     options = {"device": device, **({"quantization": quantization} if quantization else {})}
 
+    store = HFStore(hub)
+
     def load(hf_id: str):
         engine = engine_class
         if engine is None:
             from .engine import Engine as engine
         cls = model_class_for(hf_id)
         return engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
-                      cache_dir=hub, **{**options, **cls.engine_options})
+                      cache_dir=hub,
+                      **{**assistant_options(hf_id, store, speculation), **options, **cls.engine_options})
 
     if threads is not None:
         import torch
         torch.set_num_threads(threads)
-    new = Registry(loader=load, store=HFStore(hub), max_loaded=max_loaded, max_memory=memory, aliases=aliases)
+    new = Registry(loader=load, store=store, max_loaded=max_loaded, max_memory=memory, aliases=aliases,
+                   speculation=speculation)
     global _configured
     with _lock:
         old, _configured = _configured, new

@@ -80,11 +80,18 @@ def index():
 
 @app.get("/api/models")
 def models():
-    """ List the models the registry knows (SPEC S1.2): {id: {model_name, model_description}} """
-    return {
-        m["id"]: dict(model_name=m["model_name"], model_description=m["model_description"])
-        for m in registry_module.registry.models()
-    }
+    """
+    List the models the registry knows (SPEC S1.2): {id: {model_name, model_description}}, and
+    `assistants` for a model that others can draft for (SPEC S1.18).
+    """
+    registry = registry_module.registry
+    listed = {}
+    for m in registry.models():
+        listed[m["id"]] = dict(model_name=m["model_name"], model_description=m["model_description"])
+        assistants = registry.assistants(m["hf_id"])
+        if assistants:
+            listed[m["id"]]["assistants"] = assistants
+    return listed
 
 
 @app.post("/api/models/{model_id:path}/sessions/")  # `path`: a Hugging Face id contains a "/"
