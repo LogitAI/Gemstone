@@ -791,6 +791,37 @@ the settings to every engine, the unavailable-device message, and that `uv.lock`
 `GEMSTONE_DEVICE=cuda uv run --extra cuda python -m api run server` and one chat. `partial` until that
 run passes and is recorded on #164.
 
+### S1.18 Speculative decoding: `partial` · G5
+
+A small drafter proposes a block of tokens, the target checks them in one forward pass and keeps the
+ones it would have picked itself (#307, owner request of 2026-12-26). Agreed so far (design comment on
+#307, accepted by the team leader on 2026-12-26): the first release drafts only for a request that runs
+alone (stage A); drafting inside the batch is decided after measuring.
+
+- `Engine(draft_model=, draft_tokens=)` loads an autoregressive drafter next to the target, in the
+  target's dtype and on its device. `draft_tokens` (default 4) is the fixed length of a block.
+- A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
+  target's, or when it can propose an id the target has no embedding for.
+- `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without
+  a drafter it is a `ValueError`. `draft` is off by default.
+- **The drafter never changes the reply.** At each position the target's own sampler (S1.12) picks the
+  token, from the request's seed and the position alone, and a drafted token is kept only when it is that
+  token. This covers greedy and sampled requests, `typical_p` and `repeat_penalty`. On PyTorch a block pass
+  and one-token passes can differ in the last bits, so a different token is accepted there only where it
+  is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+- With a session cache (S1.4) only the target's cache is kept, cropped to the accepted tokens. The
+  drafter reads the prompt again on every turn. transformers 5.23 passes the whole prompt in the first
+  drafted forward even when the cache holds part of it; the engine trims that input.
+- `Engine.memory_bytes` includes the drafter's weights.
+
+Not implemented yet: the hand-over to the batch when a second request arrives (until then it waits, as
+behind any exclusive request), the block-diffusion drafter, the registry's drafter entry and the
+setting, and measurements on torchnative.
+
+Tests: `api/tests/test_speculative.py`.
+
+---
+
 ## 2. Client (`app/`)
 
 ### S2.1 Targets: `partial` · G1
