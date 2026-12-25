@@ -156,8 +156,9 @@ def test_a_session_cache_holds_exactly_the_accepted_tokens(drafting_engine, monk
     assert kv.seq_length() == len(drafted[1]) + len(drafted[2]) - 1
 
 
-def test_drafting_without_a_drafter_is_refused(engine):
-    assert engine._drafter is None
+def test_drafting_without_a_drafter_is_refused(engine, monkeypatch):
+    # `drafting_engine` may still have one in the shared engine: it is module-scoped.
+    monkeypatch.setattr(engine, "_drafter", None)
     with pytest.raises(ValueError, match="without a drafter"):
         list(engine([{"role": "user", "content": "Hi"}], draft=True))
 
