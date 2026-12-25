@@ -145,7 +145,7 @@ class Engine:
         max_batch_requests: int = 16,
         queue_timeout: Optional[float] = None,
         draft_model: Optional[str] = None,
-        draft_tokens: int = 4,
+        draft_tokens: Optional[int] = None,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -156,8 +156,9 @@ class Engine:
         `queue_timeout` (seconds, default `GEMSTONE_QUEUE_TIMEOUT` or 300; 0 or negative: no limit) is
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
-        `draft_model` is a smaller model with the same vocabulary, which proposes blocks of
-        `draft_tokens` tokens for the requests that ask for it (`draft=True`, SPEC S1.18).
+        `draft_model` is a smaller model with the same vocabulary, or a DFlash block-diffusion drafter
+        made for this model. It proposes blocks of `draft_tokens` tokens (default: 4, or as many as the
+        DFlash drafter was trained for) for the requests that ask for it (`draft=True`, SPEC S1.18).
         """
         phases = _PhaseTimer()
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -313,6 +314,8 @@ class Engine:
             if self._drafter is None:
                 raise ValueError(f"{self.model_id} was loaded without a drafter (draft_model).")
             kwargs["assistant_model"] = self._drafter
+            if hasattr(self._drafter.config, "target_layer_ids"):
+                kwargs["speculation_type"] = "dflash"
         prompt = self.tokenizer.apply_chat_template(
             messages,
             tools=tools or None,
@@ -469,18 +472,27 @@ def _only_uncached_input(model):
         hook.remove()
 
 
-def _load_drafter(draft_model: str, draft_tokens: int, target, tokenizer, hub_kwargs: Dict[str, Any]):
+def _load_drafter(draft_model: str, draft_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
     """
-    The autoregressive drafter `generate` takes as `assistant_model` (SPEC S1.18). It verifies each
+    The drafter `generate` takes as `assistant_model` (SPEC S1.18): a DFlash checkpoint is read by our
+    own module (`dflash.py`), anything else is an autoregressive model. `generate` verifies each
     block with the request's own sampler: `do_sample` is off and `_ExclusiveSampler` leaves one
     token selectable per position, so a drafted token is kept only if the target picks it too.
     """
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedConfig
 
-    if draft_tokens < 1:
-        raise ValueError(f"draft_tokens must be at least 1, got {draft_tokens}.")
     # The revision names a commit of the target's repository, not of the drafter's.
     hub_kwargs = {**hub_kwargs, "revision": None}
+    from . import dflash
+    try:
+        config = PreTrainedConfig.get_config_dict(draft_model, **hub_kwargs)[0]
+    except OSError:
+        config = {}  # No config: reading it as an autoregressive model below says what is missing.
+    if dflash.is_dflash(config):
+        return dflash.load(draft_model, draft_tokens, target, hub_kwargs)
+    draft_tokens = 4 if draft_tokens is None else draft_tokens
+    if draft_tokens < 1:
+        raise ValueError(f"draft_tokens must be at least 1, got {draft_tokens}.")
     if AutoTokenizer.from_pretrained(draft_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
         raise ValueError(f"The drafter {draft_model} does not have the target's vocabulary.")
     drafter = AutoModelForCausalLM.from_pretrained(draft_model, dtype=target.dtype, **hub_kwargs)

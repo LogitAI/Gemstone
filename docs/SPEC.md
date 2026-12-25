@@ -800,6 +800,14 @@ alone (stage A); drafting inside the batch is decided after measuring.
 
 - `Engine(draft_model=, draft_tokens=)` loads an autoregressive drafter next to the target, in the
   target's dtype and on its device. `draft_tokens` (default 4) is the fixed length of a block.
+- When the config of `draft_model` names the architecture `DFlashDraftModel`, it is a block-diffusion drafter
+  (DFlash, arXiv 2602.06036; first model `z-lab/Qwen3-4B-DFlash-b16`), read by our own module
+  `api/src/main/dflash.py` for Qwen3 targets. That module is written from the paper, the config and the tensor
+  names; no Python file of a model repository is downloaded or run. One forward pass of the drafter proposes
+  a whole block from the target's hidden states and shares the target's embedding and output head.
+  `draft_tokens` defaults to the block size it was trained with minus one, and may be smaller, not larger.
+- A DFlash drafter is refused with a `ValueError` when its hidden size, vocabulary size or number of target
+  layers differs from the target's, when its config lacks a needed entry, or when its tensors do not match.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
 - `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without
@@ -811,14 +819,17 @@ alone (stage A); drafting inside the batch is decided after measuring.
   is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
 - With a session cache (S1.4) only the target's cache is kept, cropped to the accepted tokens. The
   drafter reads the prompt again on every turn. transformers 5.23 passes the whole prompt in the first
-  drafted forward even when the cache holds part of it; the engine trims that input.
+  drafted forward even when the cache holds part of it; the engine trims that input. A DFlash drafter needs the
+  target's hidden states, which the session cache does not keep, so in a later turn it sees only the tokens that
+  are new in that turn. Its drafts can be worse there; the reply is the same.
 - `Engine.memory_bytes` includes the drafter's weights.
 
 Not implemented yet: the hand-over to the batch when a second request arrives (until then it waits, as
-behind any exclusive request), the block-diffusion drafter, the registry's drafter entry and the
-setting, and measurements on torchnative.
+behind any exclusive request), the registry's drafter entry and the
+setting, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
+yet with `z-lab/Qwen3-4B-DFlash-b16`, so its acceptance rate and speed are unknown.
 
-Tests: `api/tests/test_speculative.py`.
+Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`.
 
 ---
 
