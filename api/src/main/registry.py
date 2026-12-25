@@ -588,7 +588,7 @@ def assistant_options(hf_id: str, store, speculation: str) -> dict:
     """ `assistant_for` as Engine keyword arguments. Says so when there is an assistant to pull. """
     assistant = assistant_for(hf_id, store, speculation)
     if assistant is not None:
-        return dict(draft_model=assistant.hf_id, speculation=speculation)
+        return dict(assistant_model=assistant.hf_id, speculation=speculation)
     if speculation != "off" and hf_id in ASSISTANTS:
         first = ASSISTANTS[hf_id][0]
         print(f"INFO:     Model {hf_id} runs without speculative decoding: pull {first.hf_id} "

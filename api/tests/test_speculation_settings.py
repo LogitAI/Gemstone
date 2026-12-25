@@ -60,7 +60,7 @@ def test_the_first_assistant_in_the_store_is_loaded(monkeypatch, capsys, stored,
         registry_module.load_engine(TARGET)
         registry_module.load_engine("someone/without-an-assistant")
 
-    assert [o.get("draft_model") for o in built] == [None, None, chosen, None]
+    assert [o.get("assistant_model") for o in built] == [None, None, chosen, None]
     assert [o.get("speculation") for o in built] == [None, None, "on" if chosen else None, None]
     # Nothing is downloaded behind the user's back: the log names what to pull, and how large it is.
     said = capsys.readouterr().out
@@ -77,7 +77,7 @@ def test_the_app_passes_its_own_mode_and_store(hub, tmp_path):  # noqa: F811
             engines = RecordingEngine()
             inapp.configure(models_dir=str(tmp_path), speculation="auto", engine_class=engines)
             list(inapp.chat(TARGET, [], "Hello"))
-            assert engines.built[0].get("draft_model") == expected
+            assert engines.built[0].get("assistant_model") == expected
             assert engines.built[0].get("speculation") == ("auto" if expected else None)
             cached(SimpleNamespace(cache=tmp_path / "hub"), DIFFUSION, {"architectures": ["DFlashDraftModel"]})
     finally:

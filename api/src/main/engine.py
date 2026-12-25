@@ -146,8 +146,8 @@ class Engine:
         max_batch_tokens: int = 256,
         max_batch_requests: int = 16,
         queue_timeout: Optional[float] = None,
-        draft_model: Optional[str] = None,
-        draft_tokens: Optional[int] = None,
+        assistant_model: Optional[str] = None,
+        num_assistant_tokens: Optional[int] = None,
         speculation: str = "off",
     ):
         """
@@ -159,8 +159,8 @@ class Engine:
         `queue_timeout` (seconds, default `GEMSTONE_QUEUE_TIMEOUT` or 300; 0 or negative: no limit) is
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
-        `draft_model` is a smaller model with the same vocabulary, or a DFlash block-diffusion drafter
-        made for this model. It proposes blocks of `draft_tokens` tokens (default: 4, or as many as the
+        `assistant_model` is a smaller model with the same vocabulary, or a DFlash block-diffusion drafter
+        made for this model. It proposes blocks of `num_assistant_tokens` tokens (default: 4, or as many as the
         DFlash drafter was trained for) for the requests that ask for it (`draft=True`, SPEC S1.18).
         `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
         request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
@@ -190,8 +190,8 @@ class Engine:
         phases.mark(f"to {device}")
         self.device = device
         self._assistant_model = None
-        if draft_model is not None:
-            self._assistant_model = _load_assistant_model(draft_model, draft_tokens, self.model, raw_tokenizer, hub_kwargs)
+        if assistant_model is not None:
+            self._assistant_model = _load_assistant_model(assistant_model, num_assistant_tokens, self.model, raw_tokenizer, hub_kwargs)
             phases.mark("drafter")
         if self._assistant_model is not None:
             self.speculation = speculation
@@ -331,7 +331,7 @@ class Engine:
                 timed = self._speeds.timed
         if draft:
             if self._assistant_model is None:
-                raise ValueError(f"{self.model_id} was loaded without a drafter (draft_model).")
+                raise ValueError(f"{self.model_id} was loaded without a drafter (assistant_model).")
             kwargs["assistant_model"] = self._assistant_model
             if hasattr(self._assistant_model.config, "target_layer_ids"):
                 kwargs["speculation_type"] = "dflash"
@@ -493,7 +493,7 @@ def _only_uncached_input(model):
         hook.remove()
 
 
-def _load_assistant_model(draft_model: str, draft_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
+def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
     """
     What `generate` takes as `assistant_model` (SPEC S1.18): a DFlash checkpoint is read by our own
     `Qwen3AssistantModel`, anything else is an autoregressive model. `generate` verifies each
@@ -506,37 +506,37 @@ def _load_assistant_model(draft_model: str, draft_tokens: Optional[int], target,
     # The revision names a commit of the target's repository, not of the assistant's.
     hub_kwargs = {**hub_kwargs, "revision": None}
     try:
-        config = PreTrainedConfig.get_config_dict(draft_model, **hub_kwargs)[0]
+        config = PreTrainedConfig.get_config_dict(assistant_model, **hub_kwargs)[0]
     except OSError:
         config = {}  # No config: reading it as an autoregressive model below says what is missing.
     if is_dflash(config):
-        return _load_dflash_assistant(draft_model, config, draft_tokens, target, hub_kwargs)
-    num_assistant_tokens = 4 if draft_tokens is None else draft_tokens
+        return _load_dflash_assistant(assistant_model, config, num_assistant_tokens, target, hub_kwargs)
+    num_assistant_tokens = 4 if num_assistant_tokens is None else num_assistant_tokens
     if num_assistant_tokens < 1:
-        raise ValueError(f"draft_tokens must be at least 1, got {draft_tokens}.")
-    if AutoTokenizer.from_pretrained(draft_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
-        raise ValueError(f"The drafter {draft_model} does not have the target's vocabulary.")
-    assistant_model = AutoModelForCausalLM.from_pretrained(draft_model, dtype=target.dtype, **hub_kwargs)
-    if assistant_model.config.vocab_size > target.config.vocab_size:
-        raise ValueError(f"The drafter {draft_model} can propose {assistant_model.config.vocab_size} token ids, "
+        raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
+    if AutoTokenizer.from_pretrained(assistant_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
+        raise ValueError(f"The drafter {assistant_model} does not have the target's vocabulary.")
+    loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **hub_kwargs)
+    if loaded.config.vocab_size > target.config.vocab_size:
+        raise ValueError(f"The drafter {assistant_model} can propose {loaded.config.vocab_size} token ids, "
                          f"the target knows {target.config.vocab_size}.")
-    generation_config = assistant_model.generation_config
+    generation_config = loaded.generation_config
     generation_config.num_assistant_tokens = num_assistant_tokens
     # A fixed block: transformers would otherwise change its length, or cut it where the assistant is unsure.
     generation_config.num_assistant_tokens_schedule = "constant"
     generation_config.assistant_confidence_threshold = 0.0
-    return assistant_model.to(target.device).eval()
+    return loaded.to(target.device).eval()
 
 
-def _load_dflash_assistant(draft_model: str, config: dict, draft_tokens: Optional[int], target, hub_kwargs: Dict[str, Any]):
+def _load_dflash_assistant(assistant_model: str, config: dict, num_assistant_tokens: Optional[int], target, hub_kwargs: Dict[str, Any]):
     """
-    The DFlash checkpoint `draft_model` for `target`, or a `ValueError` that says why it does not fit.
+    The DFlash checkpoint `assistant_model` for `target`, or a `ValueError` that says why it does not fit.
     A block may be shorter than the one it was trained with, not longer (section 5 of the paper).
     """
     from .models.qwen3_assistant import Qwen3AssistantConfig, Qwen3AssistantModel
     from .models.qwen3_assistant.modeling_qwen3_assistant import DFLASH_KEY_MAPPING
 
-    config, goal = Qwen3AssistantConfig.from_dflash(draft_model, config), target.config
+    config, goal = Qwen3AssistantConfig.from_dflash(assistant_model, config), target.config
     for name, own, other in (
         ("model type", "qwen3", goal.model_type),
         ("hidden size", config.hidden_size, goal.hidden_size),
@@ -544,19 +544,19 @@ def _load_dflash_assistant(draft_model: str, config: dict, draft_tokens: Optiona
         ("number of target layers", config.num_target_layers, goal.num_hidden_layers),
     ):
         if own != other:
-            raise ValueError(f"The drafter {draft_model} was made for another target: {name} {own}, not {other}.")
+            raise ValueError(f"The drafter {assistant_model} was made for another target: {name} {own}, not {other}.")
     most = config.block_size - 1
-    num_assistant_tokens = most if draft_tokens is None else draft_tokens
+    num_assistant_tokens = most if num_assistant_tokens is None else num_assistant_tokens
     if not 1 <= num_assistant_tokens <= most:
-        raise ValueError(f"draft_tokens must be between 1 and {most} for {draft_model}, got {draft_tokens}.")
+        raise ValueError(f"num_assistant_tokens must be between 1 and {most} for {assistant_model}, got {num_assistant_tokens}.")
     config.block_size = num_assistant_tokens + 1  # the last accepted token comes first in a block
-    assistant_model, report = Qwen3AssistantModel.from_pretrained(
-        draft_model, config=config, dtype=target.dtype, key_mapping=DFLASH_KEY_MAPPING, output_loading_info=True,
+    loaded, report = Qwen3AssistantModel.from_pretrained(
+        assistant_model, config=config, dtype=target.dtype, key_mapping=DFLASH_KEY_MAPPING, output_loading_info=True,
         use_safetensors=True, **hub_kwargs)
     wrong = {kind: sorted(map(str, report[kind])) for kind in ("missing_keys", "unexpected_keys", "mismatched_keys") if report[kind]}
     if wrong:
-        raise ValueError(f"The tensors of {draft_model} do not match a DFlash assistant: {wrong}.")
-    return assistant_model.to(target.device).eval()
+        raise ValueError(f"The tensors of {assistant_model} do not match a DFlash assistant: {wrong}.")
+    return loaded.to(target.device).eval()
 
 
 def memory_bytes(model, kv_cache_tokens: int = 0) -> int:

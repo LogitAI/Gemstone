@@ -87,7 +87,7 @@ def tiny(target_folder, drafter_folder):
 
     return engine_module.Engine(
         target_folder, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE, batching=False,
-        local_files_only=True, draft_model=drafter_folder)
+        local_files_only=True, assistant_model=drafter_folder)
 
 
 def run(engine, prompt, monkeypatch, draft, **kwargs):
@@ -265,7 +265,7 @@ def test_a_shorter_block_and_the_memory(tiny, drafter_folder):
     assert (whole.config.block_size, short.config.block_size) == (BLOCK, 3)
     assert tiny.memory_bytes == engine_module.memory_bytes(tiny.model) + engine_module.memory_bytes(whole)
     for wrong in (0, BLOCK):
-        with pytest.raises(ValueError, match="draft_tokens"):
+        with pytest.raises(ValueError, match="num_assistant_tokens"):
             engine_module._load_assistant_model(drafter_folder, wrong, tiny.model, tiny.tokenizer, {})
 
 
