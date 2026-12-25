@@ -72,8 +72,8 @@ class AssistantEntry:
 # store: nothing downloads them but a pull by their own name.
 ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
     "Qwen/Qwen3-4B": (
-        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_860_568),
         AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_503_300_328),
+        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_860_568),
     ),
 }
 

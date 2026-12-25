@@ -837,7 +837,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - **Settings.** `GEMSTONE_SPECULATION` (`off`, `on`, `auto`; a malformed value is refused when the server starts)
   is the `speculation` of every engine the registry loads (S1.14), `inapp.configure(speculation=)` that of the
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
-  for `Qwen/Qwen3-4B` the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, then `Qwen/Qwen3-0.6B`.
+  for `Qwen/Qwen3-4B` `Qwen/Qwen3-0.6B`, then the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, which had fewer
+  tokens accepted per pass in the measurement on #309, above all in Korean.
 - **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
   pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
   `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts

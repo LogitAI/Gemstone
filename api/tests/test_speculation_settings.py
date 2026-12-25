@@ -19,7 +19,7 @@ from api.tests.test_multi_resident import client, make  # noqa: F401
 from api.tests.test_ollama_api import QWEN, SMOL
 
 TARGET = "Qwen/Qwen3-4B"
-DIFFUSION, AUTOREGRESSIVE = (a.hf_id for a in ASSISTANTS[TARGET])
+AUTOREGRESSIVE, DIFFUSION = (a.hf_id for a in ASSISTANTS[TARGET])
 
 
 # -- the setting -----------------------------------------------------------------------------------
@@ -45,7 +45,7 @@ def test_a_malformed_setting_is_refused(monkeypatch, tiny, target_folder):  # no
 # -- the registry ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stored, chosen", [
-    ([DIFFUSION, AUTOREGRESSIVE], DIFFUSION), ([AUTOREGRESSIVE], AUTOREGRESSIVE), ([], None)])
+    ([DIFFUSION, AUTOREGRESSIVE], AUTOREGRESSIVE), ([DIFFUSION], DIFFUSION), ([], None)])
 def test_the_first_assistant_in_the_store_is_loaded(monkeypatch, capsys, stored, chosen):
     built = []
 
@@ -64,7 +64,7 @@ def test_the_first_assistant_in_the_store_is_loaded(monkeypatch, capsys, stored,
     assert [o.get("speculation") for o in built] == [None, None, "on" if chosen else None, None]
     # Nothing is downloaded behind the user's back: the log names what to pull, and how large it is.
     said = capsys.readouterr().out
-    assert (f"pull {DIFFUSION} (1.1 GB)" in said) == (not stored) and "without-an-assistant" not in said
+    assert (f"pull {AUTOREGRESSIVE} (1.5 GB)" in said) == (not stored) and "without-an-assistant" not in said
 
 
 def test_the_app_passes_its_own_mode_and_store(hub, tmp_path):  # noqa: F811
@@ -92,8 +92,8 @@ def test_the_model_list_shows_the_download_before_it_happens(make, client):  # n
     models = client.get("/api/models").json()
 
     assert models[TARGET]["assistants"] == [
-        dict(hf_id=DIFFUSION, kind="diffusion", download_size=1_074_860_568, downloaded=False),
-        dict(hf_id=AUTOREGRESSIVE, kind="autoregressive", download_size=1_503_300_328, downloaded=True)]
+        dict(hf_id=AUTOREGRESSIVE, kind="autoregressive", download_size=1_503_300_328, downloaded=True),
+        dict(hf_id=DIFFUSION, kind="diffusion", download_size=1_074_860_568, downloaded=False)]
     assert "assistants" not in models["qwen3"]
     assert s["store"].downloads == []
 
@@ -102,7 +102,7 @@ def test_the_model_list_shows_the_download_before_it_happens(make, client):  # n
 def test_the_assistant_counts_in_the_memory_estimate(make, mode, stays):  # noqa: F811
     """ 100 loaded, 700 for the target and 300 for its assistant: only the target alone fits into 1,000. """
     s = make(estimates={SMOL: 100}, max_memory=1000, speculation=mode)
-    for hf_id, size in ((TARGET, 700), (DIFFUSION, 300)):
+    for hf_id, size in ((TARGET, 700), (AUTOREGRESSIVE, 300)):
         s["store"].models[hf_id] = s["store"]._entry(hf_id)
         s["store"].models[hf_id].weight_bytes = size
     reg = s["registry"]
