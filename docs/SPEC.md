@@ -844,16 +844,19 @@ alone (stage A); drafting inside the batch is decided after measuring.
   `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts
   in the target's memory estimate (S1.14), and in the `size` that `GET /api/ps` reports once it is loaded;
   `details.speculation` there is the mode when it is not `off`.
-- **The drafter never changes the reply.** At each position the target's own sampler (S1.12) picks the
+- **A drafter does not choose the reply.** At each position the target's own sampler (S1.12) picks the
   token, from the request's seed and the position alone, and a drafted token is kept only when it is that
   token. This covers greedy and sampled requests, `typical_p` and `repeat_penalty`. On PyTorch a block pass
-  and one-token passes can differ in the last bits, so a different token is accepted there only where it
-  is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+  and one-token passes round differently, so a reply can part from the undrafted one where the choice is a near
+  tie. In bf16 the rounding is large enough to see: up to 0.44 in a logit with `Qwen/Qwen3-0.6B`, and most seeded
+  replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
+  the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
+  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
 - With a session cache (S1.4) only the target's cache is kept, cropped to the accepted tokens. The
   drafter reads the prompt again on every turn. transformers 5.23 passes the whole prompt in the first
   drafted forward even when the cache holds part of it; the engine trims that input. A DFlash drafter needs the
   target's hidden states, which the session cache does not keep, so in a later turn it sees only the tokens that
-  are new in that turn. Its drafts can be worse there; the reply is the same.
+  are new in that turn. Its drafts can be worse there; the target still picks every token.
 - `Engine.memory_bytes` includes the drafter's weights.
 
 Not implemented yet: stopping in the middle of a reply that loses by drafting, a switch in the

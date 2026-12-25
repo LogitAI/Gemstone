@@ -318,7 +318,7 @@ class Engine:
         batching is off or unavailable (`batching_unavailable` says why); `typical_p != 1` or
         `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); the
         prompt plus `max_new_tokens` does not fit in the paged KV cache; or `draft=True`, which
-        lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18). `draft=None`
+        lets the engine's drafter propose tokens, of which the model keeps its own picks (SPEC S1.18). `draft=None`
         leaves that to the engine's `speculation`. A drafting request that could have joined the batch goes
         on in it, where its last block ended, as soon as another request waits to join.
         """
