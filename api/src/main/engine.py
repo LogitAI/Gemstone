@@ -769,6 +769,10 @@ def _sampling_processors():
     )
 
     processors = [cls() for cls in _SAMPLERS]
+    *filters, draw = processors
+    draw.filters = filters
+    for processor in filters:
+        processor.draw = draw
     batch = ContinuousBatchingLogitsProcessorList(LogitsProcessorList(processors), per_request_processors=False)
     batch.tensors_required = len(processors)  # one int32 argument row per processor
     batch.do_processing = True
@@ -885,6 +889,73 @@ def _draw(scores, u):
     return torch.where(u < 0, scores, chosen)
 
 
+def _sample(scores, u, largest_k, temperature=None, top_k=None, top_p=None, min_p=None):
+    """
+    `_draw` after `_temperature`, `_top_k`, `_top_p` and `_min_p`, on the leading candidates of each
+    row instead of the whole vocabulary: the filters only ever keep the most likely tokens, so they
+    need the few largest scores in order and not a sort of the row.
+
+    Each argument is a [B, 1] tensor, or None where it is neutral for the whole batch; `largest_k`
+    is the batch's largest k (0: a row that draws has none). A row that draws needs top_k, top_p or
+    min_p (`_from_candidates`). The candidates are enough once the last of them is filtered out:
+    then so is every token after it. Until then more are taken, up to the vocabulary.
+
+    The token is the one the filters give in turn, except where a probability sum falls within
+    float rounding of `top_p` or of the drawn number (the sums are over fewer terms here).
+    """
+    import torch
+
+    vocab = scores.size(-1)
+    greedy = u < 0
+    mass = None
+    count = min(vocab, largest_k + 1 if largest_k > 0 else _FIRST_CANDIDATES)
+    while True:
+        values, tokens = torch.topk(scores, count, dim=-1, largest=True, sorted=True)
+        if temperature is not None:
+            values = values / temperature
+        keep = torch.isfinite(values)
+        more = torch.zeros_like(greedy)  # top_k keeps tokens that are not among the candidates yet
+        if top_k is not None:
+            k = torch.where(top_k <= 0, torch.full_like(top_k, count), top_k.clamp(max=count)).to(torch.int64)
+            # As `_top_k`: every token that ties with the k-th largest stays. A k beyond the
+            # candidates (another row's k is smaller, or off) keeps all of them.
+            keep = keep & (values >= values.gather(-1, k - 1))
+            more = (top_k > 0) & keep[..., -1:]
+        weights = (values - values[..., :1]).exp() * keep  # relative to the most likely token
+        if top_p is not None:
+            total = weights.sum(dim=-1, keepdim=True)
+            if largest_k <= 0:  # a row without top_k shares its probability with all its tokens
+                if mass is None:
+                    whole = scores if temperature is None else scores / temperature
+                    mass = 1.0 / whole.softmax(dim=-1).amax(dim=-1, keepdim=True)
+                total = mass if top_k is None else torch.where(top_k <= 0, mass, total)
+            before = weights.cumsum(dim=-1) - weights  # of the tokens more likely than this one
+            inside = (before < top_p * total) | (top_p >= 1)
+            inside[..., :1] = True  # always keep the most likely token
+            keep = keep & inside
+        if min_p is not None:
+            keep = keep & (weights >= min_p)
+        if count == vocab or bool((greedy | ~(more | keep[..., -1:])).all()):
+            break
+        count = min(vocab, count * 8)
+    # The draw is over the kept tokens in the order of the vocabulary, as `_draw`'s.
+    tokens, order = torch.sort(tokens, dim=-1)
+    cdf = (weights * keep).gather(-1, order).cumsum(dim=-1)
+    target = u.clamp(min=0.0, max=1.0 - 2.0**-24) * cdf[..., -1:]
+    place = (cdf <= target).sum(dim=-1, keepdim=True).clamp(max=count - 1)
+    chosen = torch.full_like(scores, float("-inf")).scatter(-1, tokens.gather(-1, place), 0.0)
+    return torch.where(greedy, scores, chosen) if bool(greedy.any()) else chosen
+
+
+# How many candidates `_sample` takes first when no top_k says how many there are.
+_FIRST_CANDIDATES = 64
+
+
+def _from_candidates(top_k, top_p, min_p) -> bool:
+    """ Whether a request that draws keeps only its most likely tokens, so `_sample` can serve it. """
+    return not (_NEUTRAL["top_k"](top_k) and _NEUTRAL["top_p"](top_p) and _NEUTRAL["min_p"](min_p))
+
+
 class _ExclusiveSampler:
     """
     The exclusive path's sampler: a transformers logits processor for a greedy `generate` that
@@ -912,6 +983,15 @@ class _ExclusiveSampler:
         def arg(value, dtype=torch.float32):
             return torch.full((rows, 1), value, dtype=dtype, device=scores.device)
 
+        u = arg(self.uniform(input_ids.size(-1) - self.prompt_length))
+        if typical_p >= 1.0 and _from_candidates(top_k, top_p, min_p):
+            return _sample(
+                scores, u, top_k,
+                temperature=None if _NEUTRAL["temperature"](temperature) else arg(temperature),
+                top_k=None if _NEUTRAL["top_k"](top_k) else arg(top_k, torch.int64),
+                top_p=None if _NEUTRAL["top_p"](top_p) else arg(top_p),
+                min_p=None if _NEUTRAL["min_p"](min_p) else arg(min_p),
+            )
         # A filter at its neutral value is an identity (`_NEUTRAL`) and is skipped (#74).
         if not _NEUTRAL["temperature"](temperature):
             scores = _temperature(scores, arg(temperature))
@@ -923,7 +1003,7 @@ class _ExclusiveSampler:
             scores = _min_p(scores, arg(min_p))
         if typical_p < 1.0:
             scores = _typical_p(scores, arg(typical_p))
-        return _draw(scores, arg(self.uniform(input_ids.size(-1) - self.prompt_length)))
+        return _draw(scores, u)
 
 
 def _define_samplers():
@@ -948,6 +1028,15 @@ def _define_samplers():
         """
         ignored_kwargs = ()
         neutral = False
+        draw = None  # in a batch, the `Draw` that may do this filter's work (`Draw.together`)
+        argument = None
+
+        def left_to_draw(self, tensor_arg):
+            """ Whether `Draw` applies this filter itself; it is then handed the argument. """
+            if self.draw is None or not self.draw.together:
+                return False
+            self.argument = None if self.neutral else tensor_arg
+            return True
 
         def values(self, requests, default):
             name = next(iter(self.supported_kwargs))
@@ -965,7 +1054,7 @@ def _define_samplers():
             return as_float(self.values(requests, 1.0))
 
         def __call__(self, scores, tensor_arg):
-            if self.neutral:
+            if self.left_to_draw(tensor_arg) or self.neutral:
                 return scores
             return _temperature(scores, float_arg(tensor_arg, scores.size(0)))
 
@@ -982,7 +1071,7 @@ def _define_samplers():
             return torch.tensor(ks, dtype=torch.int32, device="cpu")
 
         def __call__(self, scores, tensor_arg):
-            if self.neutral:
+            if self.left_to_draw(tensor_arg) or self.neutral:
                 return scores
             return _top_k(scores, tensor_arg[: scores.size(0)].unsqueeze(-1), self.largest)
 
@@ -996,7 +1085,7 @@ def _define_samplers():
             return as_float(self.values(requests, 1.0))
 
         def __call__(self, scores, tensor_arg):
-            if self.neutral:
+            if self.left_to_draw(tensor_arg) or self.neutral:
                 return scores
             return _top_p(scores, float_arg(tensor_arg, scores.size(0)))
 
@@ -1010,13 +1099,15 @@ def _define_samplers():
             return as_float(self.values(requests, 0.0))
 
         def __call__(self, scores, tensor_arg):
-            if self.neutral:
+            if self.left_to_draw(tensor_arg) or self.neutral:
                 return scores
             return _min_p(scores, float_arg(tensor_arg, scores.size(0)))
 
     class Draw(Filter):
         """ Inverse-CDF draw with the request's own uniform number; a negative seed means greedy. """
         supported_kwargs = {"seed": int}
+        filters = ()  # in a batch, the four filters before this one
+        together = False  # whether this step's filters and draw are one `_sample`
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.copy_(torch.full_like(int32_tensor, -1.0, dtype=torch.float32).view(dtype=torch.int32))
@@ -1036,12 +1127,29 @@ def _define_samplers():
                 index = state.generated_len() + folded
                 uniforms.append(_SAMPLER_STATE.draw(state.request_id, seed, index))
             self.neutral = all(u < 0 for u in uniforms)
+            drawing = [r.state.logit_processor_kwargs for r, u in zip(requests, uniforms) if u >= 0]
+            self.together = bool(self.filters) and bool(drawing) and all(
+                _from_candidates(kwargs.get("top_k", 0), kwargs.get("top_p", 1.0), kwargs.get("min_p", 0.0))
+                for kwargs in drawing
+            )
+            ks = [int(kwargs.get("top_k", 0)) for kwargs in drawing]
+            self.largest = 0 if any(k <= 0 for k in ks) else max(ks, default=0)
             return as_float(uniforms)
 
         def __call__(self, scores, tensor_arg):
             if self.neutral:
                 return scores
-            return _draw(scores, float_arg(tensor_arg, scores.size(0)))
+            rows = scores.size(0)
+            if self.together:
+                temperature, top_k, top_p, min_p = (f.argument for f in self.filters)
+                return _sample(
+                    scores, float_arg(tensor_arg, rows), self.largest,
+                    temperature=None if temperature is None else float_arg(temperature, rows),
+                    top_k=None if top_k is None else top_k[:rows].unsqueeze(-1).to(torch.int64),
+                    top_p=None if top_p is None else float_arg(top_p, rows),
+                    min_p=None if min_p is None else float_arg(min_p, rows),
+                )
+            return _draw(scores, float_arg(tensor_arg, rows))
 
     return [Temperature, TopK, TopP, MinP, Draw]
 
