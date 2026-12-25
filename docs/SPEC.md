@@ -818,12 +818,22 @@ alone (stage A); drafting inside the batch is decided after measuring.
   a drafter it is a `ValueError`. `draft=False` does not draft, and `draft=None` (default) follows the engine's
   `speculation`:
   - `off` (default): never.
-  - `on`: a request that finds the model free drafts. Other requests then wait for its whole reply, so this is
-    for one user at a time. A request that finds the model busy joins the batch as before.
+  - `on`: a request that finds the model free drafts. A request that finds the model busy joins the
+    batch as before, and ends the drafting of the one that runs (hand-over, below).
   - `auto`: as `on`, but only while drafting is the faster way on this machine. The engine times replies that had
     the model to themselves and are at least 16 tokens long, from their first chunk to their last: first one
     without the drafter, then one with it. It takes the faster way from then on and sends every 16th request
     the other way to measure again.
+- **Hand-over.** When a request waits to join the batch while another one drafts, the drafting one stops at the
+  end of its block, joins the batch with the tokens accepted so far and goes on there, without its drafter, to
+  its end. The second request waits for one block and not for a whole reply. The first keeps the model through
+  the change: it does not queue again and cannot fail with `ModelBusy` in the middle of a reply. Its next token
+  takes the draw of its seed that follows the ones used, and the text goes on where it ended, a character
+  whose bytes fall on both sides included. The batch computes the prompt and the accepted tokens again.
+  What the batch cannot serve (S1.12: `typical_p`, `repeat_penalty`, options for `generate`, a session cache, a
+  request larger than the paged KV cache, batching off) drafts to its end, and the others wait. So does a
+  drafting request when the one that waits needs the model alone (`draft=True`, an embedding).
+- A drafting request without a token limit gets the limit it would have without the drafter (S1.11).
 - **Settings.** `GEMSTONE_SPECULATION` (`off`, `on`, `auto`; a malformed value is refused when the server starts)
   is the `speculation` of every engine the registry loads (S1.14), `inapp.configure(speculation=)` that of the
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
@@ -845,12 +855,12 @@ alone (stage A); drafting inside the batch is decided after measuring.
   are new in that turn. Its drafts can be worse there; the reply is the same.
 - `Engine.memory_bytes` includes the drafter's weights.
 
-Not implemented yet: the hand-over to the batch when a second request arrives (until then it waits, as
-behind any exclusive request), stopping in the middle of a reply that loses by drafting, a switch in the
+Not implemented yet: stopping in the middle of a reply that loses by drafting, a switch in the
 app's own settings screen, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
 yet with `z-lab/Qwen3-4B-DFlash-b16`, so its acceptance rate and speed are unknown.
 
-Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`.
+Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`,
+`api/tests/test_hand_over.py`.
 
 ---
 
