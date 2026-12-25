@@ -55,12 +55,12 @@ def drafting_engine(request, engine, tmp_path_factory):
         weights = {key: value.float().contiguous().numpy() for key, value in drafter.state_dict().items()}
         save_file(weights, f"{name}/model.safetensors", metadata={"format": "pt"})
         AutoTokenizer.from_pretrained(TEST_MODEL, local_files_only=not ALLOW_DOWNLOAD).save_pretrained(name)
-    before = engine._drafter
-    engine._drafter = engine_module._load_drafter(
+    before = engine._assistant_model
+    engine._assistant_model = engine_module._load_assistant_model(
         name, 4, engine.model, engine.tokenizer, dict(local_files_only=not ALLOW_DOWNLOAD))
     engine.drafter_kind = request.param
     yield engine
-    engine._drafter = before
+    engine._assistant_model = before
 
 
 def run(engine, prompt, monkeypatch, draft, **kwargs):
@@ -162,7 +162,7 @@ def test_a_session_cache_holds_exactly_the_accepted_tokens(drafting_engine, monk
 
 def test_drafting_without_a_drafter_is_refused(engine, monkeypatch):
     # `drafting_engine` may still have one in the shared engine: it is module-scoped.
-    monkeypatch.setattr(engine, "_drafter", None)
+    monkeypatch.setattr(engine, "_assistant_model", None)
     with pytest.raises(ValueError, match="without a drafter"):
         list(engine([{"role": "user", "content": "Hi"}], draft=True))
 
@@ -174,7 +174,7 @@ def test_a_drafter_with_another_vocabulary_is_refused(engine, tmp_path):
     tokenizer.add_tokens(["<another>"])
     tokenizer.save_pretrained(tmp_path)
     with pytest.raises(ValueError, match="vocabulary"):
-        engine_module._load_drafter(str(tmp_path), 4, engine.model, engine.tokenizer, {})
+        engine_module._load_assistant_model(str(tmp_path), 4, engine.model, engine.tokenizer, {})
 
 
 def test_the_engine_loads_its_drafter_and_counts_its_memory(engine):
@@ -182,7 +182,7 @@ def test_the_engine_loads_its_drafter_and_counts_its_memory(engine):
 
     drafting = engine_module.Engine(
         TEST_MODEL, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE, batching=False,
-        local_files_only=not ALLOW_DOWNLOAD, draft_model=TEST_MODEL, draft_tokens=3)
+        local_files_only=not ALLOW_DOWNLOAD, assistant_model=TEST_MODEL, num_assistant_tokens=3)
 
-    assert drafting._drafter.generation_config.num_assistant_tokens == 3
+    assert drafting._assistant_model.generation_config.num_assistant_tokens == 3
     assert drafting.memory_bytes == 2 * engine_module.memory_bytes(drafting.model)
