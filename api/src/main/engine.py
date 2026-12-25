@@ -144,6 +144,8 @@ class Engine:
         max_batch_tokens: int = 256,
         max_batch_requests: int = 16,
         queue_timeout: Optional[float] = None,
+        draft_model: Optional[str] = None,
+        draft_tokens: int = 4,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -154,6 +156,8 @@ class Engine:
         `queue_timeout` (seconds, default `GEMSTONE_QUEUE_TIMEOUT` or 300; 0 or negative: no limit) is
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
+        `draft_model` is a smaller model with the same vocabulary, which proposes blocks of
+        `draft_tokens` tokens for the requests that ask for it (`draft=True`, SPEC S1.18).
         """
         phases = _PhaseTimer()
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -177,6 +181,10 @@ class Engine:
         self.model = model.to(device).eval()
         phases.mark(f"to {device}")
         self.device = device
+        self._drafter = None
+        if draft_model is not None:
+            self._drafter = _load_drafter(draft_model, draft_tokens, self.model, raw_tokenizer, hub_kwargs)
+            phases.mark("drafter")
         self.quantization = quantization
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config, "max_position_embeddings", None)
@@ -210,6 +218,8 @@ class Engine:
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
+        if self._drafter is not None:
+            self.memory_bytes += memory_bytes(self._drafter)
         first = next(self.model.parameters(), None)
         logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
                     first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
@@ -276,6 +286,7 @@ class Engine:
         cancel: Optional[threading.Event] = None,
         chat_template_kwargs: Optional[Dict[str, Any]] = None,
         session_kv: Optional[Any] = None,
+        draft: bool = False,
         **kwargs
     ) -> Generator[str, None, None]:
         """
@@ -294,9 +305,14 @@ class Engine:
         The request joins the running batch unless it needs something the batch does not do, in
         which case it takes the exclusive path (`model.generate`, alone, as in M1):
         batching is off or unavailable (`batching_unavailable` says why); `typical_p != 1` or
-        `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); or the
-        prompt plus `max_new_tokens` does not fit in the paged KV cache.
+        `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); the
+        prompt plus `max_new_tokens` does not fit in the paged KV cache; or `draft=True`, which
+        lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18).
         """
+        if draft:
+            if self._drafter is None:
+                raise ValueError(f"{self.model_id} was loaded without a drafter (draft_model).")
+            kwargs["assistant_model"] = self._drafter
         prompt = self.tokenizer.apply_chat_template(
             messages,
             tools=tools or None,
@@ -393,7 +409,8 @@ class Engine:
 
             def run():
                 try:
-                    with torch.no_grad():
+                    drafting = "assistant_model" in generation_kwargs and "past_key_values" in generation_kwargs
+                    with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext():
                         result = self.model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
@@ -424,6 +441,58 @@ class Engine:
                 worker.join()
             if failure:
                 raise failure[0]
+
+
+@contextmanager
+def _only_uncached_input(model):
+    """
+    While this is open, a forward of `model` reads only the tokens its KV cache does not hold yet.
+    `generate` with an `assistant_model` passes the whole prompt in its first forward even when the
+    cache it was given already covers part of it (transformers 5.23), which appends that part a second
+    time and changes the reply. The last position says how long the whole sequence is, so what the cache
+    does not hold is new. A forward that is right already is left alone.
+    """
+    def trim(_, args, kwargs):
+        ids, positions, cache = (kwargs.get(name) for name in ("input_ids", "position_ids", "past_key_values"))
+        if ids is None or cache is None or positions is None:
+            return None
+        new = int(positions.flatten()[-1]) + 1 - int(cache.get_seq_length())
+        if not 0 < new < ids.shape[1]:
+            return None
+        kwargs.update(input_ids=ids[:, -new:], position_ids=positions[..., -new:])
+        return args, kwargs
+
+    hook = model.register_forward_pre_hook(trim, with_kwargs=True)
+    try:
+        yield
+    finally:
+        hook.remove()
+
+
+def _load_drafter(draft_model: str, draft_tokens: int, target, tokenizer, hub_kwargs: Dict[str, Any]):
+    """
+    The autoregressive drafter `generate` takes as `assistant_model` (SPEC S1.18). It verifies each
+    block with the request's own sampler: `do_sample` is off and `_ExclusiveSampler` leaves one
+    token selectable per position, so a drafted token is kept only if the target picks it too.
+    """
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    if draft_tokens < 1:
+        raise ValueError(f"draft_tokens must be at least 1, got {draft_tokens}.")
+    # The revision names a commit of the target's repository, not of the drafter's.
+    hub_kwargs = {**hub_kwargs, "revision": None}
+    if AutoTokenizer.from_pretrained(draft_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
+        raise ValueError(f"The drafter {draft_model} does not have the target's vocabulary.")
+    drafter = AutoModelForCausalLM.from_pretrained(draft_model, dtype=target.dtype, **hub_kwargs)
+    if drafter.config.vocab_size > target.config.vocab_size:
+        raise ValueError(f"The drafter {draft_model} can propose {drafter.config.vocab_size} token ids, "
+                         f"the target knows {target.config.vocab_size}.")
+    config = drafter.generation_config
+    config.num_assistant_tokens = draft_tokens
+    # A fixed block: transformers would otherwise change its length, or cut it where the drafter is unsure.
+    config.num_assistant_tokens_schedule = "constant"
+    config.assistant_confidence_threshold = 0.0
+    return drafter.to(target.device).eval()
 
 
 def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
