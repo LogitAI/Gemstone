@@ -184,5 +184,5 @@ def test_the_engine_loads_its_drafter_and_counts_its_memory(engine):
         TEST_MODEL, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE, batching=False,
         local_files_only=not ALLOW_DOWNLOAD, assistant_model=TEST_MODEL, num_assistant_tokens=3)
 
-    assert drafting._drafter.generation_config.num_assistant_tokens == 3
+    assert drafting._assistant_model.generation_config.num_assistant_tokens == 3
     assert drafting.memory_bytes == 2 * engine_module.memory_bytes(drafting.model)
