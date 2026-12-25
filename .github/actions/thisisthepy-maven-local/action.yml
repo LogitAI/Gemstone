@@ -6,7 +6,7 @@ description: >
   and published with publishToMavenLocal. ~/.m2 is cached, keyed on the three develop heads.
   Team leader decision, 2026-12-05 (#291, #292): option B, "test.yml에서 PythonMultiplatform develop 체크아웃 후
   publishToMavenLocal(캐시 사용)". It stays: owner, 2026-12-11, via the team leader, nothing is published to Maven
-  Central and everything thisisthepy builds (PMP 3.15.0, toolchain 1.0.0, packpack 1.0.0) is consumed from mavenLocal.
+  Central and everything thisisthepy builds (PMP 3.15.0-1, toolchain 1.0.1, packpack 1.0.1) is consumed from mavenLocal.
 
 inputs:
   android:
