@@ -62,6 +62,18 @@ def serving_quantization() -> Optional[str]:
     return value or None
 
 
+def speculation() -> str:
+    """ Whether models draft with their assistant model (GEMSTONE_SPECULATION, SPEC S1.18): off (default), on or auto. """
+    return parse_speculation(os.environ.get("GEMSTONE_SPECULATION"))
+
+
+def parse_speculation(value: Optional[str], setting: str = "GEMSTONE_SPECULATION") -> str:
+    value = (value or "").strip().lower() or "off"
+    if value not in ("off", "on", "auto"):
+        raise ValueError(f"{setting}={value!r} is not a mode: use off, on or auto.")
+    return value
+
+
 def engine_options(class_options: dict) -> dict:
     """ The server settings as Engine keyword arguments, under a model class's own options (which win). """
     options = {"device": serving_device()}

@@ -609,6 +609,8 @@ async def ps():
         details = info.details() if info else {}
         if entry.get("quantization"):
             details["quantization_level"] = entry["quantization"].upper()
+        if entry.get("speculation", "off") != "off":
+            details["speculation"] = entry["speculation"]
         on_gpu = entry.get("device", "cpu").split(":")[0] in ("cuda", "mps")
         models.append(dict(
             name=entry["hf_id"], model=entry["hf_id"], size=entry["size"],

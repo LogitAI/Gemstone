@@ -50,7 +50,7 @@ with every change since. S1.11–S1.16 and S3.4 also record the maintainer's dec
 ### S1.2 Model catalogue: `implemented` · G5
 
 - `GET /api/models` returns the models the registry (S1.14) knows, keyed by id, each with
-  `model_name` and `model_description`: Gemstone's catalogue, `qwen3` and `default` (an alias of
+  `model_name` and `model_description` (and `assistants` where S1.18 names some): Gemstone's catalogue, `qwen3` and `default` (an alias of
   `qwen3`), then every other causal-LM model in the local store under its Hugging Face id (S1.14:
   bert, vision and other non-causal repos in the cache are not listed, #119), and the derived models
   of listed ones. `GET /v1/models` lists the same ids (S1.10). (`llama3` was removed with the GGUF
@@ -823,7 +823,25 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
 - `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without
-  a drafter it is a `ValueError`. `draft` is off by default.
+  a drafter it is a `ValueError`. `draft=False` does not draft, and `draft=None` (default) follows the engine's
+  `speculation`:
+  - `off` (default): never.
+  - `on`: a request that finds the model free drafts. Other requests then wait for its whole reply, so this is
+    for one user at a time. A request that finds the model busy joins the batch as before.
+  - `auto`: as `on`, but only while drafting is the faster way on this machine. The engine times replies that had
+    the model to themselves and are at least 16 tokens long, from their first chunk to their last: first one
+    without the drafter, then one with it. It takes the faster way from then on and sends every 16th request
+    the other way to measure again.
+- **Settings.** `GEMSTONE_SPECULATION` (`off`, `on`, `auto`; a malformed value is refused when the server starts)
+  is the `speculation` of every engine the registry loads (S1.14), `inapp.configure(speculation=)` that of the
+  in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
+  for `Qwen/Qwen3-4B` `Qwen/Qwen3-0.6B`, then the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, which had fewer
+  tokens accepted per pass in the measurement on #309, above all in Korean.
+- **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
+  pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
+  `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts
+  in the target's memory estimate (S1.14), and in the `size` that `GET /api/ps` reports once it is loaded;
+  `details.speculation` there is the mode when it is not `off`.
 - **The drafter never changes the reply.** At each position the target's own sampler (S1.12) picks the
   token, from the request's seed and the position alone, and a drafted token is kept only when it is that
   token. This covers greedy and sampled requests, `typical_p` and `repeat_penalty`. On PyTorch a block pass
@@ -837,11 +855,11 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - `Engine.memory_bytes` includes the drafter's weights.
 
 Not implemented yet: the hand-over to the batch when a second request arrives (until then it waits, as
-behind any exclusive request), the registry's drafter entry and the
-setting, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
+behind any exclusive request), stopping in the middle of a reply that loses by drafting, a switch in the
+app's own settings screen, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
 yet with `z-lab/Qwen3-4B-DFlash-b16`, so its acceptance rate and speed are unknown.
 
-Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`.
+Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`.
 
 ---
 

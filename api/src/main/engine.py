@@ -14,7 +14,7 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 `model.generate` at a time, with no batched request running. See `Engine.__call__`.
 """
 from contextlib import contextmanager, nullcontext
-from typing import Any, Dict, Generator, List, Optional, Union
+from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 import itertools
 import logging
 import os
@@ -125,6 +125,8 @@ class Engine:
     stream is closed (#35); in a batch only that request is removed.
     """
 
+    speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
+
     def __init__(
         self,
         model_id: str,
@@ -146,6 +148,7 @@ class Engine:
         queue_timeout: Optional[float] = None,
         assistant_model: Optional[str] = None,
         num_assistant_tokens: Optional[int] = None,
+        speculation: str = "off",
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -159,7 +162,11 @@ class Engine:
         `assistant_model` is a smaller model with the same vocabulary, or a DFlash block-diffusion drafter
         made for this model. It proposes blocks of `num_assistant_tokens` tokens (default: 4, or as many as the
         DFlash drafter was trained for) for the requests that ask for it (`draft=True`, SPEC S1.18).
+        `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
+        request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
         """
+        if speculation not in SPECULATION:
+            raise ValueError(f"speculation must be one of {', '.join(SPECULATION)}, got {speculation!r}.")
         phases = _PhaseTimer()
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -186,6 +193,9 @@ class Engine:
         if assistant_model is not None:
             self._assistant_model = _load_assistant_model(assistant_model, num_assistant_tokens, self.model, raw_tokenizer, hub_kwargs)
             phases.mark("drafter")
+        if self._assistant_model is not None:
+            self.speculation = speculation
+        self._speeds = _DraftSpeeds()
         self.quantization = quantization
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config, "max_position_embeddings", None)
@@ -287,7 +297,7 @@ class Engine:
         cancel: Optional[threading.Event] = None,
         chat_template_kwargs: Optional[Dict[str, Any]] = None,
         session_kv: Optional[Any] = None,
-        draft: bool = False,
+        draft: Optional[bool] = None,
         **kwargs
     ) -> Generator[str, None, None]:
         """
@@ -308,8 +318,17 @@ class Engine:
         batching is off or unavailable (`batching_unavailable` says why); `typical_p != 1` or
         `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); the
         prompt plus `max_new_tokens` does not fit in the paged KV cache; or `draft=True`, which
-        lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18).
+        lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18). `draft=None`
+        leaves that to the engine's `speculation`.
         """
+        timed = None
+        if self.speculation != "off":
+            visits, free = self._gate.look()
+            if draft is None:
+                # Drafting runs alone, so a request that finds others at work joins the batch instead.
+                draft = free and not kwargs and (self.speculation == "on" or self._speeds.drafting_is_next())
+            if self.speculation == "auto" and free:
+                timed = self._speeds.timed
         if draft:
             if self._assistant_model is None:
                 raise ValueError(f"{self.model_id} was loaded without a drafter (assistant_model).")
@@ -352,13 +371,15 @@ class Engine:
                 )
             else:
                 params = dict(_GREEDY)
-            yield from batcher.stream(input_ids, max_new_tokens, params, cancel)
-            return
-
-        yield from self._generate_exclusive(
-            input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-            kwargs, session_kv,
-        )
+            chunks = batcher.stream(input_ids, max_new_tokens, params, cancel)
+        else:
+            chunks = self._generate_exclusive(
+                input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
+                kwargs, session_kv,
+            )
+        if timed is not None:
+            chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
+        yield from chunks
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
@@ -560,6 +581,52 @@ def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
     return weights + kv_cache_tokens * layers * 2 * kv_heads * head_dim * element
 
 
+SPECULATION = ("off", "on", "auto")
+
+
+class _DraftSpeeds:
+    """
+    How fast replies come with and without the drafter, for `speculation="auto"` (SPEC S1.18). The first
+    request that can be timed runs without it and the second one with it. After that the faster way is taken,
+    and every `RETRY`-th request goes the other way, because the text, the heat of the device and the load change.
+    """
+
+    RETRY = 16
+    TOKENS = 16  # a shorter reply says little about the speed
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._speeds: Dict[bool, float] = {}  # drafted -> tokens per second
+        self._requests = 0
+
+    def drafting_is_next(self) -> bool:
+        with self._lock:
+            if len(self._speeds) < 2:
+                return False in self._speeds
+            self._requests += 1
+            faster = self._speeds[True] > self._speeds[False]
+            return faster != (self._requests % self.RETRY == 0)
+
+    def timed(self, chunks, drafted: bool, tokenizer, alone) -> Generator[str, None, None]:
+        """ `chunks` unchanged; a reply that had the model to itself is timed from its first chunk to its last. """
+        first = last = None
+        later = []
+        for chunk in chunks:
+            last = time.perf_counter()
+            if first is None:
+                first = last
+            else:
+                later.append(chunk)
+            yield chunk
+        if not later or last <= first or not alone():
+            return
+        tokens = len(tokenizer("".join(later), add_special_tokens=False)["input_ids"])
+        if tokens >= self.TOKENS:
+            with self._lock:
+                speed, before = tokens / (last - first), self._speeds.get(drafted)
+                self._speeds[drafted] = speed if before is None else (speed + before) / 2
+
+
 class _Gate:
     """
     Shared/exclusive access to the model. Batched requests share it; an exclusive request waits
@@ -571,11 +638,18 @@ class _Gate:
         self._shared = 0
         self._exclusive = False
         self._exclusive_waiting = 0
+        self._visits = 0
+
+    def look(self) -> Tuple[int, bool]:
+        """ How many requests have come so far, and whether the model is free now. """
+        with self._cond:
+            return self._visits, not (self._exclusive or self._shared or self._exclusive_waiting)
 
     @contextmanager
     def exclusive(self, timeout: Optional[float] = None):
         """ Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`. """
         with self._cond:
+            self._visits += 1
             self._exclusive_waiting += 1
             try:
                 taken = self._cond.wait_for(lambda: not self._exclusive and self._shared == 0, timeout)
@@ -599,6 +673,7 @@ class _Gate:
         lock). Waits up to `timeout` seconds (None: without a limit), else raises `ModelBusy`.
         """
         with self._cond:
+            self._visits += 1
             if not self._cond.wait_for(lambda: not self._exclusive and self._exclusive_waiting == 0, timeout):
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             if self._shared == 0:

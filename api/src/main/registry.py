@@ -59,6 +59,24 @@ MODEL_ALIASES = {
     "smollm2:135m": "HuggingFaceTB/SmolLM2-135M-Instruct",  # Ollama's smollm2:135m is the instruct model
 }
 
+
+@dataclass(frozen=True)
+class AssistantEntry:
+    """ A small model that drafts for a larger one (SPEC S1.18). """
+    hf_id: str
+    kind: str  # "autoregressive" or "diffusion"
+    download_size: int  # bytes of its weights on the Hub, shown before a download
+
+
+# The assistant models of a target, the preferred one first. They are used only when they are in the local
+# store: nothing downloads them but a pull by their own name.
+ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
+    "Qwen/Qwen3-4B": (
+        AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_503_300_328),
+        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_860_568),
+    ),
+}
+
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
 DEFAULT_MAX_LOADED = 3  # resident models, as Ollama's OLLAMA_MAX_LOADED_MODELS (3 per GPU)
 DEFAULT_LOAD_TIMEOUT = 300  # seconds a load may wait for a busy model, as OLLAMA_LOAD_TIMEOUT
@@ -559,6 +577,25 @@ class AliasStore:
             raise
 
 
+def assistant_for(hf_id: str, store, speculation: str) -> Optional[AssistantEntry]:
+    """ The assistant model `hf_id` is loaded with: the first of its `ASSISTANTS` in the store, if drafting is not off. """
+    if speculation == "off":
+        return None
+    return next((a for a in ASSISTANTS.get(hf_id, ()) if store.get(a.hf_id) is not None), None)
+
+
+def assistant_options(hf_id: str, store, speculation: str) -> dict:
+    """ `assistant_for` as Engine keyword arguments. Says so when there is an assistant to pull. """
+    assistant = assistant_for(hf_id, store, speculation)
+    if assistant is not None:
+        return dict(assistant_model=assistant.hf_id, speculation=speculation)
+    if speculation != "off" and hf_id in ASSISTANTS:
+        first = ASSISTANTS[hf_id][0]
+        print(f"INFO:     Model {hf_id} runs without speculative decoding: pull {first.hf_id} "
+              f"({first.download_size / 1e9:.1f} GB) to use it")
+    return {}
+
+
 def load_engine(hf_id: str):
     """
     Load a model from the local cache only; /api/pull (or a first use of a catalogue model) is how
@@ -567,7 +604,8 @@ def load_engine(hf_id: str):
     from . import engine, settings
     cls = model_class_for(hf_id)
     return engine.Engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
-                         **settings.engine_options(cls.engine_options))
+                         **{**assistant_options(hf_id, HFStore(), settings.speculation()),
+                            **settings.engine_options(cls.engine_options)})
 
 
 class ModelUnavailable(Exception):
@@ -670,11 +708,13 @@ class Registry:
     def __init__(self, loader: Optional[Callable[[str], object]] = None, store=None,
                  model_class: Optional[Callable[[str], type]] = None, *, max_loaded: Optional[int] = None,
                  max_memory: Optional[int] = None, load_timeout: Optional[float] = None,
-                 aliases: Optional[AliasStore] = None, close: Callable[[object], None] = close_engine):
+                 aliases: Optional[AliasStore] = None, close: Callable[[object], None] = close_engine,
+                 speculation: Optional[str] = None):
         """
         `max_loaded`, `max_memory` (bytes, 0 = no budget) and `load_timeout` (seconds) default to
         `GEMSTONE_MAX_LOADED_MODELS`, `GEMSTONE_MAX_MODEL_MEMORY` and `GEMSTONE_LOAD_TIMEOUT`.
-        `close` runs on an engine once it is unloaded.
+        `close` runs on an engine once it is unloaded. `speculation` (default `GEMSTONE_SPECULATION`) says
+        whether the loader takes assistant models along, whose memory is then part of a model's estimate.
         """
         self.loader = loader or load_engine
         self.store = store if store is not None else HFStore()
@@ -687,6 +727,7 @@ class Registry:
                              else _env("GEMSTONE_LOAD_TIMEOUT", parse_keep_alive, DEFAULT_LOAD_TIMEOUT))
         self.aliases = aliases if aliases is not None else AliasStore()
         self.close = close
+        self._speculation = speculation
         self._cond = threading.Condition()
         self._residents: Dict[str, Resident] = {}
         self._loading = False
@@ -697,6 +738,16 @@ class Registry:
         """ The derived model (`/api/copy`, `/api/create`) called `name`, or None. """
         key = alias_key(name)
         return self.aliases.get(key) if key else None
+
+    @property
+    def speculation(self) -> str:
+        from . import settings
+        return settings.speculation() if self._speculation is None else self._speculation
+
+    def assistants(self, hf_id: str) -> List[dict]:
+        """ The models that can draft for `hf_id`: `hf_id`, `kind`, `download_size` (bytes) and whether each is `downloaded`. """
+        return [dict(hf_id=a.hf_id, kind=a.kind, download_size=a.download_size,
+                     downloaded=self.store.get(a.hf_id) is not None) for a in ASSISTANTS.get(hf_id, ())]
 
     def resolve(self, name: str) -> str:
         """ A request's model name to a Hugging Face id, derived models included; LookupError if unknown. """
@@ -776,6 +827,9 @@ class Registry:
             if info is None:
                 raise LookupError(f"model '{hf_id}' not found, try pulling it first")
             estimate = estimate_memory(info)
+            assistant = assistant_for(hf_id, self.store, self.speculation)
+            if assistant is not None:
+                estimate += estimate_memory(self.store.get(assistant.hf_id))
             with self._cond:
                 while (victims := self._victims_locked(estimate)) is None:
                     self._wait_locked(deadline, hf_id)
@@ -855,8 +909,8 @@ class Registry:
     def loaded(self) -> List[dict]:
         """
         The resident models for /api/ps: `hf_id`, `info`, `expires_at`, `size` (bytes), `active`
-        (leases held), and the engine's `device` and `quantization` (S1.17), latest expiry first, as
-        Ollama lists them.
+        (leases held), and the engine's `device`, `quantization` (S1.17) and `speculation` (S1.18), latest
+        expiry first, as Ollama lists them.
         """
         with self._cond:
             entries = []
@@ -869,7 +923,8 @@ class Registry:
                     expires = _iso(r.expires_at)
                 entries.append(dict(hf_id=r.hf_id, info=r.info, expires_at=expires, size=r.memory, active=r.active,
                                     device=str(getattr(r.engine, "device", "cpu")),
-                                    quantization=getattr(r.engine, "quantization", None)))
+                                    quantization=getattr(r.engine, "quantization", None),
+                                    speculation=getattr(r.engine, "speculation", "off")))
         return sorted(entries, key=lambda e: e["expires_at"], reverse=True)  # stable: ties stay most recent first
 
     def _victims_locked(self, incoming: int, best_effort: bool = False) -> Optional[List[Resident]]:
