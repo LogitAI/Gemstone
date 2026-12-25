@@ -826,12 +826,22 @@ alone (stage A); drafting inside the batch is decided after measuring.
   a drafter it is a `ValueError`. `draft=False` does not draft, and `draft=None` (default) follows the engine's
   `speculation`:
   - `off` (default): never.
-  - `on`: a request that finds the model free drafts. Other requests then wait for its whole reply, so this is
-    for one user at a time. A request that finds the model busy joins the batch as before.
+  - `on`: a request that finds the model free drafts. A request that finds the model busy joins the
+    batch as before, and ends the drafting of the one that runs (hand-over, below).
   - `auto`: as `on`, but only while drafting is the faster way on this machine. The engine times replies that had
     the model to themselves and are at least 16 tokens long, from their first chunk to their last: first one
     without the drafter, then one with it. It takes the faster way from then on and sends every 16th request
     the other way to measure again.
+- **Hand-over.** When a request waits to join the batch while another one drafts, the drafting one stops at the
+  end of its block, joins the batch with the tokens accepted so far and goes on there, without its drafter, to
+  its end. The second request waits for one block and not for a whole reply. The first keeps the model through
+  the change: it does not queue again and cannot fail with `ModelBusy` in the middle of a reply. Its next token
+  takes the draw of its seed that follows the ones used, and the text goes on where it ended, a character
+  whose bytes fall on both sides included. The batch computes the prompt and the accepted tokens again.
+  What the batch cannot serve (S1.12: `typical_p`, `repeat_penalty`, options for `generate`, a session cache, a
+  request larger than the paged KV cache, batching off) drafts to its end, and the others wait. So does a
+  drafting request when the one that waits needs the model alone (`draft=True`, an embedding).
+- A drafting request without a token limit gets the limit it would have without the drafter (S1.11).
 - **Settings.** `GEMSTONE_SPECULATION` (`off`, `on`, `auto`; a malformed value is refused when the server starts)
   is the `speculation` of every engine the registry loads (S1.14), `inapp.configure(speculation=)` that of the
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
@@ -842,24 +852,31 @@ alone (stage A); drafting inside the batch is decided after measuring.
   `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts
   in the target's memory estimate (S1.14), and in the `size` that `GET /api/ps` reports once it is loaded;
   `details.speculation` there is the mode when it is not `off`.
-- **The drafter never changes the reply.** At each position the target's own sampler (S1.12) picks the
+- **A drafter does not choose the reply.** At each position the target's own sampler (S1.12) picks the
   token, from the request's seed and the position alone, and a drafted token is kept only when it is that
   token. This covers greedy and sampled requests, `typical_p` and `repeat_penalty`. On PyTorch a block pass
-  and one-token passes can differ in the last bits, so a different token is accepted there only where it
-  is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+  and one-token passes round differently, so a reply can part from the undrafted one where the choice is a near
+  tie. In bf16 the rounding is large enough to see: up to 0.44 in a logit with `Qwen/Qwen3-0.6B`, and most seeded
+  replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
+  the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
+  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
 - With a session cache (S1.4) only the target's cache is kept, cropped to the accepted tokens. The
   drafter reads the prompt again on every turn. transformers 5.23 passes the whole prompt in the first
   drafted forward even when the cache holds part of it; the engine trims that input. A DFlash drafter needs the
   target's hidden states, which the session cache does not keep, so in a later turn it sees only the tokens that
-  are new in that turn. Its drafts can be worse there; the reply is the same.
+  are new in that turn. Its drafts can be worse there; the target still picks every token.
 - `Engine.memory_bytes` includes the drafter's weights.
 
-Not implemented yet: the hand-over to the batch when a second request arrives (until then it waits, as
-behind any exclusive request), stopping in the middle of a reply that loses by drafting, a switch in the
-app's own settings screen, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
-yet with `z-lab/Qwen3-4B-DFlash-b16`, so its acceptance rate and speed are unknown.
+Not implemented yet: stopping in the middle of a reply that loses by drafting, a switch in the
+app's own settings screen, measurements on torchnative, and
+measurements on a GPU.
 
-Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`.
+Measured once with the real checkpoints for `Qwen/Qwen3-4B` (#309, 2026-12-26; M1, PyTorch, CPU, bf16, seven
+replies of 48 tokens): 3.0 tokens per target pass with the DFlash drafter, 3.4 with `Qwen/Qwen3-0.6B`, and no
+overall gain in speed with either on that CPU (4.4 tok/s without a drafter, 1.7 and 4.4 with them).
+
+Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`,
+`api/tests/test_hand_over.py`.
 
 ---
 

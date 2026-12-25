@@ -318,15 +318,17 @@ class Engine:
         batching is off or unavailable (`batching_unavailable` says why); `typical_p != 1` or
         `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); the
         prompt plus `max_new_tokens` does not fit in the paged KV cache; or `draft=True`, which
-        lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18). `draft=None`
-        leaves that to the engine's `speculation`.
+        lets the engine's drafter propose tokens, of which the model keeps its own picks (SPEC S1.18). `draft=None`
+        leaves that to the engine's `speculation`. A drafting request that could have joined the batch goes
+        on in it, where its last block ended, as soon as another request waits to join.
         """
         timed = None
+        plain = not kwargs
         if self.speculation != "off":
             visits, free = self._gate.look()
             if draft is None:
                 # Drafting runs alone, so a request that finds others at work joins the batch instead.
-                draft = free and not kwargs and (self.speculation == "on" or self._speeds.drafting_is_next())
+                draft = free and plain and (self.speculation == "on" or self._speeds.drafting_is_next())
             if self.speculation == "auto" and free:
                 timed = self._speeds.timed
         if draft:
@@ -346,7 +348,7 @@ class Engine:
         input_ids = self.tokenizer(prompt, add_special_tokens=False)["input_ids"]
         prompt_length = len(input_ids)
         batcher = self._batcher
-        batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and not kwargs
+        batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and plain
         if max_new_tokens <= 0:
             if self.context_length is None:
                 raise ValueError("max_new_tokens must be positive when the context length is unknown.")
@@ -360,22 +362,26 @@ class Engine:
         if max_new_tokens <= 0:
             raise ValueError(f"The prompt ({prompt_length} tokens) exceeds the token limit ({self.context_length}).")
 
+        params = None  # what the batch needs to serve the request
         if batchable and batcher.fits(prompt_length + max_new_tokens):
+            if temperature > 0 and seed is None:
+                seed = random.SystemRandom().randrange(2**62)
             if temperature > 0:
                 params = dict(
                     temperature=float(temperature),
                     top_k=int(top_k or 0),
                     top_p=float(top_p if top_p is not None else 1.0),
                     min_p=float(min_p or 0.0),
-                    seed=int(seed) if seed is not None else random.SystemRandom().randrange(2**62),
+                    seed=int(seed),
                 )
             else:
                 params = dict(_GREEDY)
+        if params is not None and not draft:
             chunks = batcher.stream(input_ids, max_new_tokens, params, cancel)
         else:
             chunks = self._generate_exclusive(
                 input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                kwargs, session_kv,
+                kwargs, session_kv, params,
             )
         if timed is not None:
             chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
@@ -383,22 +389,38 @@ class Engine:
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None,
+        kwargs, session_kv=None, batch_params=None,
     ) -> Generator[str, None, None]:
-        """ One `model.generate`, with no other generation running (the M1 engine). """
+        """
+        One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
+        the model up at the next step's end when another request waits to join the batch, and goes on in it.
+        """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
-        stop = threading.Event()
+        gate, batcher, stop = self._gate, self._batcher, threading.Event()
+        prompt_length = len(input_ids)
+        accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
 
         class _Stop(StoppingCriteria):
             def __call__(self, input_ids, scores, **_):
-                return stop.is_set() or (cancel is not None and cancel.is_set())
+                if stop.is_set() or (cancel is not None and cancel.is_set()):
+                    return True
+                if batch_params is None or not gate.batch_waits():
+                    return False
+                tokens = input_ids[0, prompt_length:].tolist()
+                if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
+                    return False  # the reply is complete: `generate` ends it
+                accepted.extend(tokens)
+                return True
 
         kv_lock = getattr(session_kv, "lock", None) or nullcontext()
-        with kv_lock, self._gate.exclusive(self._wait()):
+        with kv_lock, gate.exclusive(self._wait()) as share:
             inputs = torch.tensor([input_ids], dtype=torch.long, device=self.model.device)
-            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+            if batch_params is None:
+                streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+            else:
+                streamer = _TokenStreamer()
             # `generate` runs greedily and Gemstone's own sampler, the one the batch uses (S1.12),
             # picks the token from the request's seed: no torch RNG is touched (FT7, #182).
             generation_kwargs = dict(
@@ -453,9 +475,18 @@ class Engine:
             worker.start()
             exhausted = False
             try:
-                for text in streamer:
-                    if text:
-                        yield text
+                if batch_params is None:
+                    for text in streamer:
+                        if text:
+                            yield text
+                else:
+                    # The batch's own rule turns tokens into text, so nothing is lost or said twice between the two.
+                    reply, tokens = _ReplyText(self.tokenizer), []
+                    for new in streamer:
+                        tokens += new
+                        yield from reply.more(tokens)
+                    if not accepted:
+                        yield from reply.more(tokens, done=True)
                 exhausted = True
             finally:
                 stop.set()  # the consumer stopped early, or the stream ended
@@ -465,6 +496,10 @@ class Engine:
                 worker.join()
             if failure:
                 raise failure[0]
+            if accepted:
+                share(batcher.start, batcher.stop)
+                yield from batcher.run(
+                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
 
 
 @contextmanager
@@ -636,6 +671,7 @@ class _Gate:
     def __init__(self):
         self._cond = threading.Condition()
         self._shared = 0
+        self._shared_waiting = 0
         self._exclusive = False
         self._exclusive_waiting = 0
         self._visits = 0
@@ -645,9 +681,18 @@ class _Gate:
         with self._cond:
             return self._visits, not (self._exclusive or self._shared or self._exclusive_waiting)
 
+    def batch_waits(self) -> bool:
+        """ Whether a batched request waits for nothing but the exclusive request that runs now. """
+        with self._cond:
+            return self._shared_waiting > 0 and self._exclusive_waiting == 0
+
     @contextmanager
     def exclusive(self, timeout: Optional[float] = None):
-        """ Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`. """
+        """
+        Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`.
+        Gives a function that makes the holder the first sharer (its arguments are those of `shared`)
+        without letting go of the gate in between, so it neither waits nor times out a second time.
+        """
         with self._cond:
             self._visits += 1
             self._exclusive_waiting += 1
@@ -659,12 +704,24 @@ class _Gate:
             if not taken:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             self._exclusive = True
-        try:
-            yield
-        finally:
+        leave = None
+
+        def share(on_first, on_last):
+            nonlocal leave
             with self._cond:
-                self._exclusive = False
+                on_first()
+                self._exclusive, self._shared, leave = False, 1, on_last
                 self._cond.notify_all()
+
+        try:
+            yield share
+        finally:
+            if leave is not None:
+                self._leave(leave)
+            else:
+                with self._cond:
+                    self._exclusive = False
+                    self._cond.notify_all()
 
     @contextmanager
     def shared(self, on_first, on_last, timeout: Optional[float] = None):
@@ -674,7 +731,12 @@ class _Gate:
         """
         with self._cond:
             self._visits += 1
-            if not self._cond.wait_for(lambda: not self._exclusive and self._exclusive_waiting == 0, timeout):
+            self._shared_waiting += 1
+            try:
+                free = self._cond.wait_for(lambda: not self._exclusive and self._exclusive_waiting == 0, timeout)
+            finally:
+                self._shared_waiting -= 1
+            if not free:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             if self._shared == 0:
                 on_first()
@@ -682,13 +744,51 @@ class _Gate:
         try:
             yield
         finally:
-            with self._cond:
-                self._shared -= 1
-                if self._shared == 0:
-                    try:
-                        on_last()
-                    finally:
-                        self._cond.notify_all()
+            self._leave(on_last)
+
+    def _leave(self, on_last):
+        with self._cond:
+            self._shared -= 1
+            if self._shared == 0:
+                try:
+                    on_last()
+                finally:
+                    self._cond.notify_all()
+
+
+class _ReplyText:
+    """ The text of a reply whose tokens arrive bit by bit, as the chunks that have not been given out yet. """
+
+    def __init__(self, tokenizer):
+        self.tokenizer, self.sent = tokenizer, ""
+
+    def more(self, tokens: List[int], done: bool = False) -> Generator[str, None, None]:
+        """ `tokens` are all of the reply so far. """
+        text, sent = self.tokenizer.decode(tokens, skip_special_tokens=True), self.sent
+        # Hold back an incomplete UTF-8 sequence until its next token arrives.
+        if (done or not text.endswith("\ufffd")) and text.startswith(sent) and len(text) > len(sent):
+            self.sent = text
+            yield text[len(sent):]
+
+
+class _TokenStreamer:
+    """ A `streamer` for `generate` that hands the generated tokens to another thread, a list per step. """
+
+    def __init__(self):
+        self._steps: queue.Queue = queue.Queue()
+        self._prompt = True
+
+    def put(self, value):
+        if self._prompt:  # `generate` puts the prompt first
+            self._prompt = False
+        else:
+            self._steps.put(value.flatten().tolist())
+
+    def end(self):
+        self._steps.put(None)
+
+    def __iter__(self):
+        return iter(self._steps.get, None)
 
 
 class _BatchingUnavailable(Exception):
@@ -730,6 +830,7 @@ class _Batcher:
 
         eos = model.generation_config.eos_token_id
         self._eos = eos if eos is not None else tokenizer.eos_token_id
+        self.eos_tokens = set() if self._eos is None else set(self._eos if isinstance(self._eos, (list, tuple)) else [self._eos])
         generation_config = GenerationConfig(do_sample=False, eos_token_id=self._eos, max_new_tokens=256)
         cb_config = ContinuousBatchingConfig(
             page_size=page_size,
@@ -784,7 +885,7 @@ class _Batcher:
         if self.model.config._attn_implementation != implementation:
             self.model.set_attn_implementation(implementation)
 
-    def _start(self):
+    def start(self):
         """ First batched request: switch to paged attention and start the loop and the dispatcher. """
         self._set_attention(self._paged)
         try:
@@ -795,7 +896,7 @@ class _Batcher:
         self._dispatcher = threading.Thread(target=self._dispatch, args=(self.manager,), daemon=True)
         self._dispatcher.start()
 
-    def _stop(self):
+    def stop(self):
         """ Last batched request left: stop the loop (keeping its cache) and restore the attention. """
         try:
             self.manager.stop(block=True, keep_for_next_session=True)
@@ -819,51 +920,55 @@ class _Batcher:
                 target.put(result)
 
     def stream(self, input_ids, max_new_tokens, params, cancel) -> Generator[str, None, None]:
-        with self._gate.shared(self._start, self._stop, self.queue_timeout):
-            request_id = _next_request_id()
-            with self._queues_lock:
-                outputs = self._queues[request_id] = queue.Queue()
-            finished = False
-            try:
-                added = self.manager.add_request(
-                    input_ids=list(input_ids),
-                    request_id=request_id,
-                    max_new_tokens=max_new_tokens,
-                    streaming=True,
-                    eos_token_id=self._eos,
-                    **params,
-                )
-                if added is None:
-                    raise RuntimeError("The continuous-batching loop did not accept the request.")
+        with self._gate.shared(self.start, self.stop, self.queue_timeout):
+            yield from self.run(input_ids, max_new_tokens, params, cancel, _ReplyText(self.tokenizer))
 
-                sent = ""
-                while True:
-                    if cancel is not None and cancel.is_set():
-                        break
-                    try:
-                        result = outputs.get(timeout=0.05)
-                    except queue.Empty:
-                        if not self.manager.is_running():
-                            raise RuntimeError("The continuous-batching loop stopped before the request finished.")
-                        continue
-                    if result.error is not None:
-                        finished = True  # failed requests are already out of the batch
-                        raise RuntimeError(f"Generation failed: {result.error}")
-                    text = self.tokenizer.decode(result.generated_tokens, skip_special_tokens=True)
-                    done = result.is_finished()
-                    # Hold back an incomplete UTF-8 sequence until its next token arrives.
-                    if (done or not text.endswith("�")) and text.startswith(sent) and len(text) > len(sent):
-                        chunk, sent = text[len(sent):], text
-                        yield chunk
-                    if done:
-                        finished = True
-                        break
-            finally:
-                if not finished:
-                    self.manager.cancel_request(request_id)
-                with self._queues_lock:
-                    self._queues.pop(request_id, None)
-                _SAMPLER_STATE.forget(request_id)
+    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=()) -> Generator[str, None, None]:
+        """
+        One request of a sharer of the gate. `before`: the tokens of the reply that `input_ids` ends with,
+        generated elsewhere; `reply` knows how much of their text was given out.
+        """
+        request_id = _next_request_id()
+        with self._queues_lock:
+            outputs = self._queues[request_id] = queue.Queue()
+        finished = False
+        if before and params["seed"] >= 0:
+            _SAMPLER_STATE.skip(request_id, params["seed"], len(before))
+        try:
+            added = self.manager.add_request(
+                input_ids=list(input_ids),
+                request_id=request_id,
+                max_new_tokens=max_new_tokens,
+                streaming=True,
+                eos_token_id=self._eos,
+                **params,
+            )
+            if added is None:
+                raise RuntimeError("The continuous-batching loop did not accept the request.")
+
+            while True:
+                if cancel is not None and cancel.is_set():
+                    break
+                try:
+                    result = outputs.get(timeout=0.05)
+                except queue.Empty:
+                    if not self.manager.is_running():
+                        raise RuntimeError("The continuous-batching loop stopped before the request finished.")
+                    continue
+                if result.error is not None:
+                    finished = True  # failed requests are already out of the batch
+                    raise RuntimeError(f"Generation failed: {result.error}")
+                done = result.is_finished()
+                yield from reply.more([*before, *result.generated_tokens], done)
+                if done:
+                    finished = True
+                    break
+        finally:
+            if not finished:
+                self.manager.cancel_request(request_id)
+            with self._queues_lock:
+                self._queues.pop(request_id, None)
+            _SAMPLER_STATE.forget(request_id)
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -913,6 +1018,14 @@ class _SamplerState:
             while len(draws) <= index:
                 draws.append(generator.random())
             return draws[index]
+
+    def skip(self, request_id: str, seed: int, count: int):
+        """ The first `count` draws of this seed are used up: the request's first token takes the next one. """
+        generator = random.Random(seed)
+        for _ in range(count):
+            generator.random()
+        with self._lock:
+            self._draws[request_id] = (generator, [])
 
     def forget(self, request_id: str):
         with self._lock:
