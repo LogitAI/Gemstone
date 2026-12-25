@@ -802,12 +802,15 @@ alone (stage A); drafting inside the batch is decided after measuring.
   target's dtype and on its device. `draft_tokens` (default 4) is the fixed length of a block.
 - When the config of `draft_model` names the architecture `DFlashDraftModel`, it is a block-diffusion drafter
   (DFlash, arXiv 2602.06036; first model `z-lab/Qwen3-4B-DFlash-b16`), read by our own module
-  `api/src/main/dflash.py` for Qwen3 targets. That module is written from the paper, the config and the tensor
+  `api/src/main/models/qwen3_assistant/` for Qwen3 targets (`Qwen3AssistantModel`, `Qwen3AssistantConfig`; the
+  names follow transformers' `muse_glimmer_assistant`, and the checkpoint's own names are mapped when it is
+  read). That module is written from the paper, the config and the tensor
   names; no Python file of a model repository is downloaded or run. One forward pass of the drafter proposes
   a whole block from the target's hidden states and shares the target's embedding and output head.
   `draft_tokens` defaults to the block size it was trained with minus one, and may be smaller, not larger.
 - A DFlash drafter is refused with a `ValueError` when its hidden size, vocabulary size or number of target
-  layers differs from the target's, when its config lacks a needed entry, or when its tensors do not match.
+  layers differs from the target's, when its config lacks a needed entry or has a layer without full
+  attention, or when its tensors do not match.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
 - `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without

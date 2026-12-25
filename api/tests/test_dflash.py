@@ -27,11 +27,11 @@ REQUESTS = {
 }
 
 
-def save(model, config, folder):
+def save(weights, config, folder):
     from safetensors.numpy import save_file
 
     # Not `save_pretrained`: it calls `Tensor.nelement`, which torchnative does not have.
-    weights = {key: value.float().contiguous().numpy() for key, value in model.state_dict().items()}
+    weights = {key: value.float().contiguous().numpy() for key, value in weights.items()}
     save_file(weights, f"{folder}/model.safetensors", metadata={"format": "pt"})
     with open(f"{folder}/config.json", "w") as f:
         json.dump(config, f)
@@ -51,7 +51,7 @@ def target_folder(tmp_path_factory):
     config = Qwen3Config(num_hidden_layers=4, tie_word_embeddings=False, bos_token_id=None, eos_token_id=None,
                          pad_token_id=None, initializer_range=0.5, **SHAPE)
     torch.manual_seed(1)
-    save(Qwen3ForCausalLM(config), {**config.to_dict(), "architectures": ["Qwen3ForCausalLM"]}, folder)
+    save(Qwen3ForCausalLM(config).state_dict(), {**config.to_dict(), "architectures": ["Qwen3ForCausalLM"]}, folder)
     return str(folder)
 
 
@@ -63,18 +63,19 @@ def drafter_folder(tmp_path_factory):
 def make_drafter(folder, **changes):
     """ A checkpoint with the config layout and the tensor names of z-lab/Qwen3-4B-DFlash-b16. """
     import torch
-    from transformers import Qwen3Config
-    from api.src.main.dflash import DFlashDrafter
+    from api.src.main.models.qwen3_assistant import Qwen3AssistantConfig, Qwen3AssistantModel
 
     config = {
         **SHAPE, "architectures": ["DFlashDraftModel"], "auto_map": {"AutoModel": "dflash.DFlashDraftModel"},
         "model_type": "qwen3", "block_size": BLOCK, "num_hidden_layers": 2, "num_target_layers": 4,
         "layer_types": ["full_attention"] * 2, "rope_theta": 1000000, "tie_word_embeddings": True,
         "dflash_config": {"mask_token_id": MASK, "target_layer_ids": TARGET_LAYERS}, **changes}
-    ours = Qwen3Config(**{k: v for k, v in config.items() if k not in ("architectures", "auto_map", "tie_word_embeddings")})
-    ours.target_layer_ids = config["dflash_config"].get("target_layer_ids") or TARGET_LAYERS
+    ours = Qwen3AssistantConfig.from_dflash("ours", {
+        **config, "layer_types": None, "dflash_config": {"mask_token_id": MASK, "target_layer_ids": TARGET_LAYERS}})
     torch.manual_seed(2)
-    save(DFlashDrafter(ours), config, folder)
+    model = Qwen3AssistantModel(ours)
+    names = {"encoder.fc.weight": "fc.weight", "encoder.output_norm_enc.weight": "hidden_norm.weight"}
+    save({names.get(key, key): value for key, value in model.state_dict().items()}, config, folder)
     # What a checkpoint ships as code must not run.
     (folder / "dflash.py").write_text("raise RuntimeError('code from the Hub was run')\n")
     return str(folder)
@@ -118,12 +119,16 @@ def oracle(engine, monkeypatch, prompt, reply, right):
     """
     import torch
 
-    drafter, forward, blocks = engine._drafter, engine._drafter.forward, []
+    drafter, forward, blocks = engine._assistant_model, engine._assistant_model.forward, []
     whole = prompt + reply
 
     def answering(noise_embeds, context_hidden_states, position_ids, **kwargs):
-        out = forward(noise_embeds, context_hidden_states, position_ids, **kwargs)
+        out = forward(noise_embeds, context_hidden_states, position_ids=position_ids, **kwargs)
         assert torch.isfinite(out.last_hidden_state).all()
+        # The block goes on where the accepted tokens end: the anchor has the next position, then the masks.
+        first = int(position_ids[0, 0])
+        assert position_ids[0].tolist() == list(range(first, first + position_ids.shape[1]))
+        assert position_ids.shape[1] >= context_hidden_states.shape[1] + noise_embeds.shape[1]
         anchor = int(position_ids[0, -noise_embeds.shape[1]])
         assert noise_embeds.shape[1] == drafter.config.block_size
         limit = noise_embeds.shape[1] if right is None else right[len(blocks) % len(right)]
@@ -192,7 +197,7 @@ def test_the_context_cache_gives_what_one_pass_over_the_whole_context_gives(tiny
     import torch
     from transformers.cache_utils import DFlashCache
 
-    drafter = tiny._drafter
+    drafter = tiny._assistant_model
     torch.manual_seed(3)
     width = SHAPE["hidden_size"]
     context, cache = torch.randn(1, 23, width * len(TARGET_LAYERS), device=drafter.device), DFlashCache(config=drafter.config)
@@ -204,9 +209,9 @@ def test_the_context_cache_gives_what_one_pass_over_the_whole_context_gives(tiny
             if at:
                 cache.crop(-BLOCK)
             positions = torch.arange(at + accepted + BLOCK, device=drafter.device)[None]
-            step = drafter(block, context[:, at:at + accepted], positions, past_key_values=cache).last_hidden_state
+            step = drafter(block, context[:, at:at + accepted], position_ids=positions, past_key_values=cache).last_hidden_state
             at += accepted
-            whole = drafter(block, context[:, :at], positions).last_hidden_state
+            whole = drafter(block, context[:, :at], position_ids=positions).last_hidden_state
             assert torch.allclose(step, whole, atol=1e-4, rtol=1e-4)
     assert at == 23
 
@@ -214,31 +219,54 @@ def test_the_context_cache_gives_what_one_pass_over_the_whole_context_gives(tiny
 def test_a_block_sees_itself_both_ways_and_the_context_in_order(tiny):
     import torch
 
-    drafter, width = tiny._drafter, SHAPE["hidden_size"]
+    drafter, width = tiny._assistant_model, SHAPE["hidden_size"]
     torch.manual_seed(4)
     block = torch.randn(1, BLOCK, width, device=drafter.device)
     context = torch.randn(1, 7, width * len(TARGET_LAYERS), device=drafter.device)
     positions = torch.arange(7 + BLOCK, device=drafter.device)[None]
     with torch.no_grad():
-        out = drafter(block, context, positions).last_hidden_state
+        out = drafter(block, context, position_ids=positions).last_hidden_state
         later = block.clone()
         later[:, -1] += 1
-        assert not torch.allclose(out[:, 0], drafter(later, context, positions).last_hidden_state[:, 0], atol=1e-4)
-        assert not torch.allclose(out, drafter(block, context.flip(1), positions).last_hidden_state, atol=1e-4)
+        assert not torch.allclose(out[:, 0], drafter(later, context, position_ids=positions).last_hidden_state[:, 0], atol=1e-4)
+        assert not torch.allclose(out, drafter(block, context.flip(1), position_ids=positions).last_hidden_state, atol=1e-4)
         # The projected context is normalised (RMSNorm), so its scale does not matter.
-        assert torch.allclose(out, drafter(block, context * 8, positions).last_hidden_state, atol=1e-4)
+        assert torch.allclose(out, drafter(block, context * 8, position_ids=positions).last_hidden_state, atol=1e-4)
         # Only the distances between positions matter (rotary).
-        assert torch.allclose(out, drafter(block, context, positions + 50).last_hidden_state, atol=1e-3)
+        assert torch.allclose(out, drafter(block, context, position_ids=positions + 50).last_hidden_state, atol=1e-3)
+
+
+def test_the_eager_attention_and_the_default_positions_give_the_same(tiny):
+    import torch
+
+    drafter, width = tiny._assistant_model, SHAPE["hidden_size"]
+    torch.manual_seed(5)
+    block = torch.randn(1, BLOCK, width, device=drafter.device)
+    context = torch.randn(1, 7, width * len(TARGET_LAYERS), device=drafter.device)
+    seen = []
+    hook = drafter.layers[0].self_attn.register_forward_hook(lambda _, args, output: seen.append(output))
+    implementation = drafter.config._attn_implementation
+    try:
+        with torch.no_grad():
+            out = drafter(block, context, position_ids=torch.arange(7 + BLOCK, device=drafter.device)[None])
+            drafter.config._attn_implementation = "eager"
+            eager = drafter(block, context)
+    finally:
+        drafter.config._attn_implementation = implementation
+        hook.remove()
+    assert torch.allclose(out.last_hidden_state, eager.last_hidden_state, atol=1e-4)
+    # (attn_output, attn_weights): every token of the block sees the whole context and the whole block.
+    assert seen[1][1].shape == (1, SHAPE["num_attention_heads"], BLOCK, 7 + BLOCK) and (seen[1][1] > 0).all()
 
 
 def test_a_shorter_block_and_the_memory(tiny, drafter_folder):
-    whole = engine_module._load_drafter(drafter_folder, None, tiny.model, tiny.tokenizer, {})
-    short = engine_module._load_drafter(drafter_folder, 2, tiny.model, tiny.tokenizer, {})
+    whole = engine_module._load_assistant_model(drafter_folder, None, tiny.model, tiny.tokenizer, {})
+    short = engine_module._load_assistant_model(drafter_folder, 2, tiny.model, tiny.tokenizer, {})
     assert (whole.config.block_size, short.config.block_size) == (BLOCK, 3)
     assert tiny.memory_bytes == engine_module.memory_bytes(tiny.model) + engine_module.memory_bytes(whole)
     for wrong in (0, BLOCK):
         with pytest.raises(ValueError, match="draft_tokens"):
-            engine_module._load_drafter(drafter_folder, wrong, tiny.model, tiny.tokenizer, {})
+            engine_module._load_assistant_model(drafter_folder, wrong, tiny.model, tiny.tokenizer, {})
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -246,6 +274,7 @@ def test_a_shorter_block_and_the_memory(tiny, drafter_folder):
     (dict(vocab_size=VOCABULARY + 1), "vocabulary size"),
     (dict(num_target_layers=5), "number of target layers"),
     (dict(dflash_config={"target_layer_ids": TARGET_LAYERS}), "mask_token_id"),
+    (dict(layer_types=["full_attention", "sliding_attention"]), "full attention"),
     (dict(num_hidden_layers=3, layer_types=["full_attention"] * 3), "tensors"),
 ])
 def test_a_drafter_for_another_target_is_refused(tiny, tmp_path, changes, message):
@@ -255,4 +284,4 @@ def test_a_drafter_for_another_target_is_refused(tiny, tmp_path, changes, messag
         config = json.loads((tmp_path / "config.json").read_text())
         (tmp_path / "config.json").write_text(json.dumps({**config, **changes}))
     with pytest.raises(ValueError, match=message):
-        engine_module._load_drafter(folder, None, tiny.model, tiny.tokenizer, {})
+        engine_module._load_assistant_model(folder, None, tiny.model, tiny.tokenizer, {})

@@ -182,9 +182,9 @@ class Engine:
         self.model = model.to(device).eval()
         phases.mark(f"to {device}")
         self.device = device
-        self._drafter = None
+        self._assistant_model = None
         if draft_model is not None:
-            self._drafter = _load_drafter(draft_model, draft_tokens, self.model, raw_tokenizer, hub_kwargs)
+            self._assistant_model = _load_assistant_model(draft_model, draft_tokens, self.model, raw_tokenizer, hub_kwargs)
             phases.mark("drafter")
         self.quantization = quantization
         self.chat_template = chat_template
@@ -219,8 +219,8 @@ class Engine:
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
-        if self._drafter is not None:
-            self.memory_bytes += memory_bytes(self._drafter)
+        if self._assistant_model is not None:
+            self.memory_bytes += memory_bytes(self._assistant_model)
         first = next(self.model.parameters(), None)
         logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
                     first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
@@ -311,10 +311,10 @@ class Engine:
         lets the engine's drafter propose tokens and leaves the reply as it is (SPEC S1.18).
         """
         if draft:
-            if self._drafter is None:
+            if self._assistant_model is None:
                 raise ValueError(f"{self.model_id} was loaded without a drafter (draft_model).")
-            kwargs["assistant_model"] = self._drafter
-            if hasattr(self._drafter.config, "target_layer_ids"):
+            kwargs["assistant_model"] = self._assistant_model
+            if hasattr(self._assistant_model.config, "target_layer_ids"):
                 kwargs["speculation_type"] = "dflash"
         prompt = self.tokenizer.apply_chat_template(
             messages,
@@ -472,39 +472,70 @@ def _only_uncached_input(model):
         hook.remove()
 
 
-def _load_drafter(draft_model: str, draft_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
+def _load_assistant_model(draft_model: str, draft_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
     """
-    The drafter `generate` takes as `assistant_model` (SPEC S1.18): a DFlash checkpoint is read by our
-    own module (`dflash.py`), anything else is an autoregressive model. `generate` verifies each
+    What `generate` takes as `assistant_model` (SPEC S1.18): a DFlash checkpoint is read by our own
+    `Qwen3AssistantModel`, anything else is an autoregressive model. `generate` verifies each
     block with the request's own sampler: `do_sample` is off and `_ExclusiveSampler` leaves one
     token selectable per position, so a drafted token is kept only if the target picks it too.
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedConfig
+    from .models.qwen3_assistant.configuration_qwen3_assistant import is_dflash
 
-    # The revision names a commit of the target's repository, not of the drafter's.
+    # The revision names a commit of the target's repository, not of the assistant's.
     hub_kwargs = {**hub_kwargs, "revision": None}
-    from . import dflash
     try:
         config = PreTrainedConfig.get_config_dict(draft_model, **hub_kwargs)[0]
     except OSError:
         config = {}  # No config: reading it as an autoregressive model below says what is missing.
-    if dflash.is_dflash(config):
-        return dflash.load(draft_model, draft_tokens, target, hub_kwargs)
-    draft_tokens = 4 if draft_tokens is None else draft_tokens
-    if draft_tokens < 1:
+    if is_dflash(config):
+        return _load_dflash_assistant(draft_model, config, draft_tokens, target, hub_kwargs)
+    num_assistant_tokens = 4 if draft_tokens is None else draft_tokens
+    if num_assistant_tokens < 1:
         raise ValueError(f"draft_tokens must be at least 1, got {draft_tokens}.")
     if AutoTokenizer.from_pretrained(draft_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
         raise ValueError(f"The drafter {draft_model} does not have the target's vocabulary.")
-    drafter = AutoModelForCausalLM.from_pretrained(draft_model, dtype=target.dtype, **hub_kwargs)
-    if drafter.config.vocab_size > target.config.vocab_size:
-        raise ValueError(f"The drafter {draft_model} can propose {drafter.config.vocab_size} token ids, "
+    assistant_model = AutoModelForCausalLM.from_pretrained(draft_model, dtype=target.dtype, **hub_kwargs)
+    if assistant_model.config.vocab_size > target.config.vocab_size:
+        raise ValueError(f"The drafter {draft_model} can propose {assistant_model.config.vocab_size} token ids, "
                          f"the target knows {target.config.vocab_size}.")
-    config = drafter.generation_config
-    config.num_assistant_tokens = draft_tokens
-    # A fixed block: transformers would otherwise change its length, or cut it where the drafter is unsure.
-    config.num_assistant_tokens_schedule = "constant"
-    config.assistant_confidence_threshold = 0.0
-    return drafter.to(target.device).eval()
+    generation_config = assistant_model.generation_config
+    generation_config.num_assistant_tokens = num_assistant_tokens
+    # A fixed block: transformers would otherwise change its length, or cut it where the assistant is unsure.
+    generation_config.num_assistant_tokens_schedule = "constant"
+    generation_config.assistant_confidence_threshold = 0.0
+    return assistant_model.to(target.device).eval()
+
+
+def _load_dflash_assistant(draft_model: str, config: dict, draft_tokens: Optional[int], target, hub_kwargs: Dict[str, Any]):
+    """
+    The DFlash checkpoint `draft_model` for `target`, or a `ValueError` that says why it does not fit.
+    A block may be shorter than the one it was trained with, not longer (section 5 of the paper).
+    """
+    from .models.qwen3_assistant import Qwen3AssistantConfig, Qwen3AssistantModel
+    from .models.qwen3_assistant.modeling_qwen3_assistant import DFLASH_KEY_MAPPING
+
+    config, goal = Qwen3AssistantConfig.from_dflash(draft_model, config), target.config
+    for name, own, other in (
+        ("model type", "qwen3", goal.model_type),
+        ("hidden size", config.hidden_size, goal.hidden_size),
+        ("vocabulary size", config.vocab_size, goal.vocab_size),
+        ("number of target layers", config.num_target_layers, goal.num_hidden_layers),
+    ):
+        if own != other:
+            raise ValueError(f"The drafter {draft_model} was made for another target: {name} {own}, not {other}.")
+    most = config.block_size - 1
+    num_assistant_tokens = most if draft_tokens is None else draft_tokens
+    if not 1 <= num_assistant_tokens <= most:
+        raise ValueError(f"draft_tokens must be between 1 and {most} for {draft_model}, got {draft_tokens}.")
+    config.block_size = num_assistant_tokens + 1  # the last accepted token comes first in a block
+    assistant_model, report = Qwen3AssistantModel.from_pretrained(
+        draft_model, config=config, dtype=target.dtype, key_mapping=DFLASH_KEY_MAPPING, output_loading_info=True,
+        use_safetensors=True, **hub_kwargs)
+    wrong = {kind: sorted(map(str, report[kind])) for kind in ("missing_keys", "unexpected_keys", "mismatched_keys") if report[kind]}
+    if wrong:
+        raise ValueError(f"The tensors of {draft_model} do not match a DFlash assistant: {wrong}.")
+    return assistant_model.to(target.device).eval()
 
 
 def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
