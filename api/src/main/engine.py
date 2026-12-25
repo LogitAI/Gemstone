@@ -596,12 +596,17 @@ def _load_dflash_assistant(assistant_model: str, config: dict, num_assistant_tok
 
 def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
     """
-    An estimate of a loaded model's memory: its parameters and buffers at their element size, plus
+    An estimate of a loaded model's memory: its parameters and buffers at their element size and
+    torchnative's quantised weights, which are neither (its `QuantizedLinear`), at their block size, plus
     a paged KV cache of `kv_cache_tokens` tokens (keys and values, every layer, in the weights'
     dtype). Activations and allocator overhead are not counted.
     """
     tensors = list(model.parameters()) + list(model.buffers())
     weights = sum(t.numel() * t.element_size() for t in tensors)
+    quantized = [m.qweight for m in model.modules() if getattr(m, "qweight", None) is not None]
+    if quantized:
+        import torch
+        weights += sum(torch._C._quantized_nbytes(t) for t in quantized)
     config = getattr(model, "config", None)
     if not kv_cache_tokens or config is None:
         return weights
