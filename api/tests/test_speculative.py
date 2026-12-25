@@ -30,6 +30,7 @@ NEAR_TIE = 1e-4  # logits and probabilities of the float32 test model agree far 
 def drafting_engine(request, engine, tmp_path_factory):
     """ The session's engine with a drafter, which is loaded from disk the way a real one is. """
     import torch
+    from safetensors.numpy import save_file
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
     name = TEST_MODEL
@@ -49,7 +50,10 @@ def drafting_engine(request, engine, tmp_path_factory):
             torch.manual_seed(0)
             drafter = AutoModelForCausalLM.from_config(config)
         name = str(tmp_path_factory.mktemp("drafter"))
-        drafter.save_pretrained(name)
+        # Not `drafter.save_pretrained`: it calls `Tensor.nelement`, which torchnative does not have.
+        drafter.config.save_pretrained(name)
+        weights = {key: value.float().contiguous().numpy() for key, value in drafter.state_dict().items()}
+        save_file(weights, f"{name}/model.safetensors", metadata={"format": "pt"})
         AutoTokenizer.from_pretrained(TEST_MODEL, local_files_only=not ALLOW_DOWNLOAD).save_pretrained(name)
     before = engine._drafter
     engine._drafter = engine_module._load_drafter(
