@@ -220,3 +220,184 @@ def test_the_exclusive_sampler_skips_its_neutral_filters(monkeypatch):
     expected = engine_module._draw(filtered, torch.full((1, 1), sampler.uniform(0)))
 
     assert torch.equal(sampler(input_ids, scores), expected)
+
+
+# --------------------------------------------------------------------------------------------- #
+# `_sample` runs the filters and the draw on the leading candidates only. The reference is the
+# filters in turn on the whole row, and the token may differ from it only where a probability sum
+# is within float rounding of what it is compared with.
+# --------------------------------------------------------------------------------------------- #
+
+_SETTINGS = [
+    dict(temperature=0.7, top_k=40, top_p=0.95, min_p=0.0),
+    dict(temperature=1.0, top_k=1, top_p=1.0, min_p=0.0),
+    dict(temperature=1.3, top_k=200, top_p=1.0, min_p=0.02),
+    dict(temperature=0.8, top_k=0, top_p=0.9, min_p=0.0),
+    dict(temperature=1.0, top_k=0, top_p=0.999, min_p=0.0),
+    dict(temperature=1.5, top_k=0, top_p=1.0, min_p=0.05),
+    dict(temperature=0.6, top_k=20, top_p=0.95, min_p=0.01),
+    dict(temperature=1.0, top_k=10**9, top_p=0.5, min_p=0.0),
+]
+
+
+def _in_turn(scores, u, temperature, top_k, top_p, min_p):
+    import torch
+
+    def arg(value, dtype=torch.float32):
+        return torch.full((scores.size(0), 1), value, dtype=dtype)
+
+    scores = engine_module._temperature(scores, arg(temperature))
+    scores = engine_module._top_k(scores, arg(top_k, torch.int64))
+    scores = engine_module._top_p(scores, arg(top_p))
+    return engine_module._draw(engine_module._min_p(scores, arg(min_p)), u)
+
+
+def _exact(row, u, order, temperature, top_k, top_p, min_p):
+    """
+    The token in float64 with the tokens ranked as `order` starts (it says which of equal tokens
+    comes first), and how close, in probability, the draw comes to another answer.
+    """
+    import torch
+
+    row = row.double() / temperature
+    if 0 < top_k < row.numel():
+        row = row.masked_fill(row < torch.topk(row, top_k)[0][-1], float("-inf"))
+    rest = torch.ones_like(row, dtype=torch.bool)
+    rest[order] = False
+    others = torch.arange(row.numel())[rest]
+    order = torch.cat([order, others[torch.sort(row[others], descending=True, stable=True)[1]]])
+    p = row.softmax(-1)[order]
+    assert bool((p[1:] <= p[:-1]).all())
+    before = p.cumsum(-1) - p
+    near = [(before[1:] - top_p).abs().min()] if top_p < 1 else []
+    keep = (before < top_p) | (top_p >= 1)
+    keep[0] = True
+    if min_p > 0:
+        near.append((p / p[0] - min_p).abs()[keep].min())
+    keep = keep & (p >= min_p * p[0])
+    cdf = torch.zeros_like(p).scatter(0, order, p * keep).cumsum(-1)
+    near.append((cdf / cdf[-1] - u).abs().min())
+    return int((cdf <= u * cdf[-1]).sum()), float(min(near))
+
+
+def _logits(kind, vocab, seed):
+    """ Peaked as a model's, nearly flat, and with many equal values (half precision's grid). """
+    import torch
+
+    torch.manual_seed(seed)
+    noise = torch.randn(1, vocab)
+    if kind == "peaked":
+        return noise * 2.5 + 12.0 * (torch.rand(1, vocab) < 0.0005) * torch.rand(1, vocab)
+    if kind == "flat":
+        return noise * 0.05
+    return (noise * 2.5 * 8).round() / 8
+
+
+@pytest.mark.parametrize("kind", ["peaked", "flat", "ties"])
+def test_the_candidates_give_the_token_the_filters_give_in_turn(kind, monkeypatch):
+    import random
+
+    import torch
+
+    real, ranked = torch.topk, []
+
+    def topk(*args, **kwargs):
+        ranked.append(real(*args, **kwargs))
+        return ranked[-1]
+
+    draws = random.Random(1)
+    for seed in range(6):
+        scores = _logits(kind, 20000, seed)
+        for settings in _SETTINGS:
+            for _ in range(4):
+                sampler = engine_module._ExclusiveSampler(**settings, typical_p=1.0, seed=0, prompt_length=0)
+                sampler.draws = [draws.random()]
+                with monkeypatch.context() as patch:
+                    patch.setattr(torch, "topk", topk)
+                    got = sampler(torch.zeros(1, 0, dtype=torch.long), scores)
+                assert int(torch.isfinite(got).sum()) == 1
+                got = int(got.argmax())
+                exact, margin = _exact(scores[0], sampler.draws[0], ranked[-1][1][0], **settings)
+                # 1e-6 is a few units in the last place of a float32 sum near 1.
+                assert got == exact or margin < 1e-6, (kind, seed, settings, sampler.draws, margin)
+                # Which of equal tokens top_p drops at its edge is the sort's own order, before and
+                # now. Without such ties the filters in turn give the same token; their sum over the
+                # whole vocabulary rounds more.
+                if kind != "ties" or settings["top_p"] >= 1:
+                    want = _in_turn(scores, torch.full((1, 1), sampler.draws[0]), **settings)
+                    assert got == int(want.argmax()) or margin < 2e-5, (kind, seed, settings, sampler.draws, margin)
+
+
+def test_the_vocabulary_is_not_sorted_when_a_few_tokens_hold_the_probability(monkeypatch):
+    import torch
+
+    scores, real, sizes = _logits("peaked", 150000, 0), torch.topk, []
+    scores[0, 77] = 30.0
+
+    def topk(values, k, **kwargs):
+        sizes.append(k)
+        return real(values, k, **kwargs)
+
+    sort = torch.sort
+
+    def small_sort(values, *args, **kwargs):
+        assert values.size(-1) <= 512, "the whole row was sorted"
+        return sort(values, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "topk", topk)
+    monkeypatch.setattr(torch, "sort", small_sort)
+    for settings in (dict(top_k=40, top_p=0.95), dict(top_k=0, top_p=0.95)):
+        sampler = engine_module._ExclusiveSampler(
+            temperature=0.7, min_p=0.0, typical_p=1.0, seed=3, prompt_length=0, **settings,
+        )
+        sampler(torch.zeros(1, 0, dtype=torch.long), scores)
+    assert sizes == [41, 64]
+
+
+def test_every_token_that_ties_with_the_kth_is_kept_and_counted():
+    # 300 tokens share the largest score: top_k=2 keeps all of them (as `_top_k`), so top_p=0.5 cuts
+    # at 150 and not at the few candidates taken first.
+    import torch
+
+    scores = torch.zeros(1, 5000)
+    scores[0, 1000:1300] = 5.0
+    tokens = set()
+    for n in range(400):
+        sampler = engine_module._ExclusiveSampler(
+            temperature=1.0, top_k=2, top_p=0.5, min_p=0.0, typical_p=1.0, seed=n, prompt_length=0,
+        )
+        tokens.add(int(sampler(torch.zeros(1, 0, dtype=torch.long), scores).argmax()))
+    assert tokens <= set(range(1000, 1300))
+    assert 100 < len(tokens) <= 151
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_the_batch_and_the_exclusive_path_draw_the_same_tokens(together):
+    # Rows with different settings, a greedy row among them; without `together`, a row that has no
+    # filter makes the batch run its filters in turn.
+    import torch
+
+    rows = [engine_module._GREEDY] + [dict(s, top_k=min(s["top_k"], 2**31 - 1), seed=11 + i) for i, s in enumerate(_SETTINGS)]
+    if not together:
+        rows.append(dict(temperature=0.9, top_k=0, top_p=1.0, min_p=0.0, seed=5))
+    scores = torch.cat([_logits("peaked", 20000, 40 + i) for i in range(len(rows))])
+    requests = _requests(*rows)
+    for request in requests:
+        request.has_new_token = True
+    batch = engine_module._sampling_processors()
+    storage = torch.empty(batch.tensors_required, len(rows) + 3, dtype=torch.int32)
+    batch.fill_defaults(storage)
+    try:
+        batch.prepare_tensor_args(requests, storage)
+        assert list(batch.logits_processor)[-1].together is together
+        got = batch(None, scores, storage)
+    finally:
+        for request in requests:
+            engine_module._SAMPLER_STATE.forget(request.state.request_id)
+    assert torch.equal(got[0], scores[0]), "a greedy row is returned as it was"
+    for i, settings in list(enumerate(rows))[1:]:
+        settings = dict(settings)
+        sampler = engine_module._ExclusiveSampler(**settings, typical_p=1.0, prompt_length=0)
+        alone = sampler(torch.zeros(1, 0, dtype=torch.long), scores[i : i + 1])
+        assert int(got[i].argmax()) == int(alone.argmax()), settings
+        assert int(torch.isfinite(got[i]).sum()) == 1

@@ -411,6 +411,14 @@ Implemented (#63), `api/src/main/engine.py`:
   largest value is the same from a selection or a sort (`api/tests/test_sampler_rng.py`). #74: on
   torchnative each skipped filter saved a sort, a softmax or a cumulative sum over the vocabulary
   per decode step, see `serving/engine.md` §7.2.
+- When every request that draws has `top_k`, `top_p` or `min_p`, its filters and draw run on the most
+  likely tokens only, not on a sort of the vocabulary: `top_k` + 1 of them, or without `top_k` 64,
+  and eight times as many until the last one taken is filtered out. The batch and the exclusive path
+  use the same function (`_sample`), so a seed gives the same token on both. The token is the one the
+  filters give in turn on the whole row, except where a probability sum is within float32 rounding of
+  `top_p`, `min_p` or the drawn number, or where equal tokens lie across the edge of `top_p` (which of
+  them stay is the sort's order). `typical_p` and a request without any filter keep the whole row.
+  Tests: `api/tests/test_sampler_rng.py`.
 - Each batched request gets a request id unique across engines (the sampler state is keyed by
   it), drawn under a lock so concurrent requests never share one without the GIL either (#180).
 - Requests the batch does not serve take the exclusive path (S1.11).
