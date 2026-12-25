@@ -856,8 +856,12 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - `Engine.memory_bytes` includes the drafter's weights.
 
 Not implemented yet: stopping in the middle of a reply that loses by drafting, a switch in the
-app's own settings screen, and measurements on torchnative. The DFlash module has been tested with tiny random models only: not
-yet with `z-lab/Qwen3-4B-DFlash-b16`, so its acceptance rate and speed are unknown.
+app's own settings screen, measurements on torchnative, and
+measurements on a GPU.
+
+Measured once with the real checkpoints for `Qwen/Qwen3-4B` (#309, 2026-12-26; M1, PyTorch, CPU, bf16, seven
+replies of 48 tokens): 3.0 tokens per target pass with the DFlash drafter, 3.4 with `Qwen/Qwen3-0.6B`, and no
+overall gain in speed with either on that CPU (4.4 tok/s without a drafter, 1.7 and 4.4 with them).
 
 Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`,
 `api/tests/test_hand_over.py`.
