@@ -552,3 +552,13 @@ def test_engine_memory_estimate_counts_weights_and_the_kv_cache():
     assert memory_bytes(model, kv_cache_tokens=0) == 48
     # 10 tokens x 2 layers x (K and V) x 2 kv heads x head_dim 2 x 4 bytes
     assert memory_bytes(model, kv_cache_tokens=10) == 48 + 10 * 2 * 2 * 2 * 2 * 4
+
+
+def test_engine_memory_estimate_counts_torchnatives_quantised_weights():
+    quant = pytest.importorskip("torchnative.quant")
+    import torch
+    from api.src.main.engine import memory_bytes
+
+    model = torch.nn.Sequential(torch.nn.Embedding(8, 64), quant.QuantizedLinear.from_linear(torch.nn.Linear(64, 32), "q8_0"))
+    # q8_0 keeps 32 weights in 34 bytes. The embedding and the bias stay float32.
+    assert memory_bytes(model) == 8 * 64 * 4 + 64 * 32 // 32 * 34 + 32 * 4
