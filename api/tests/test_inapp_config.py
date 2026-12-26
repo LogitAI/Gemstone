@@ -149,3 +149,15 @@ def test_the_real_engine_chats_from_the_configured_directory(engine):
     [resident] = inapp.current().loaded()
     assert resident["hf_id"] == TEST_MODEL
     assert resident["device"] == TEST_DEVICE, "the configured device reached the real engine"
+
+
+def test_a_format_per_model_leaves_the_others_as_they_are(models_dir):
+    cached(SimpleNamespace(cache=models_dir / "hub"), SMOL, {"architectures": ["LlamaForCausalLM"], "model_type": "llama"})
+    engine = RecordingEngine()
+    try:
+        inapp.configure(str(models_dir), quantization={QWEN: "q4_0"}, engine_class=engine)
+        for hf_id in (QWEN, SMOL):
+            list(inapp.chat(hf_id, [], "Hello"))
+    finally:
+        inapp.reset()
+    assert {b["hf_id"]: b.get("quantization") for b in engine.built} == {QWEN: "q4_0", SMOL: None}

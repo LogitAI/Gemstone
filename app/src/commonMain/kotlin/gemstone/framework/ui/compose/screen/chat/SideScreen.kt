@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,7 +25,9 @@ import gemstone.app.generated.resources.Res
 import gemstone.app.generated.resources.bell
 import gemstone.app.generated.resources.search
 import gemstone.app.generated.resources.sliders
+import gemstone.framework.network.AssistantStatus
 import gemstone.framework.network.ModelInfo
+import gemstone.framework.network.formatSize
 import gemstone.framework.storage.searchChats
 import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatViewModel
@@ -152,6 +155,8 @@ fun SideScreen(
             }
         }
 
+        AIModelViewModel.assistantStatus?.let { AssistantRow(it) }
+
         LaunchedEffect(Unit) { ChatViewModel.loadSavedChats() }
 
         // Saved chats, most recent first (SPEC S2.6); the portrait list is reversed, its title at the bottom
@@ -203,6 +208,43 @@ fun SideScreen(
                     onChatSelected()
                 }
             }
+        }
+    }
+}
+
+
+/** The assistant model of the selected model: a button to download it, its progress, or one to remove it. */
+@Composable
+private fun AssistantRow(status: AssistantStatus) {
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = Dimen.LAYOUT_PADDING, vertical = Dimen.LIST_ELEMENT_SPACING)
+    when (status) {
+        is AssistantStatus.Available -> BlurredFluxButton(
+            onClick = { AIModelViewModel.downloadAssistant(status.assistant) },
+            modifier = modifier,
+            shape = MaterialTheme.shapes.large.copy(Dimen.BIG_BUTTON_CORNER_RADIUS),
+            contentPadding = PaddingValues(Dimen.BIG_BUTTON_PADDING)
+        ) {
+            BodyText(stringResource(Res.string.assistant_download, formatSize(status.assistant.downloadSize)))
+        }
+        is AssistantStatus.Downloading -> Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val fraction = status.fraction
+            BodyText(
+                if (fraction == null) stringResource(Res.string.assistant_downloading)
+                else stringResource(Res.string.assistant_downloading_percent, (fraction * 100).toInt())
+            )
+            if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        }
+        is AssistantStatus.Downloaded -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            BodyText(stringResource(Res.string.assistant_downloaded), modifier = Modifier.weight(1f))
+            SecondaryFluxIconButton(
+                onClick = { AIModelViewModel.requestAssistantRemoval(status.assistant) },
+                iconResource = IconResource.Vector(Icons.Default.Delete),
+                iconDescription = stringResource(Res.string.assistant_remove_desc),
+                modifier = Modifier,
+                shape = MaterialTheme.shapes.extraLarge,
+                elevation = ButtonDefaults.elevatedButtonElevation(0.dp)
+            )
         }
     }
 }

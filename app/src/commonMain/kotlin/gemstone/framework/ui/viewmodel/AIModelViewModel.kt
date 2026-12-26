@@ -1,8 +1,11 @@
 package gemstone.framework.ui.viewmodel
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import gemstone.framework.network.AssistantInfo
+import gemstone.framework.network.AssistantStatus
 import gemstone.framework.network.ModelCatalog
 import gemstone.framework.network.ModelInfo
 import gemstone.framework.network.http.ModelsApi
@@ -49,6 +52,54 @@ object AIModelViewModel {
             ModelCatalog(models, models.firstOrNull()?.id)
         }
         else -> modelsApi.fetch()
+    }
+
+    /** Bytes so far of each assistant model being downloaded, by its id. */
+    private val assistantDownloads = mutableStateMapOf<String, Long>()
+    /** The assistant model the user asked to remove, until confirmed or cancelled. */
+    var pendingAssistantRemoval by mutableStateOf<AssistantInfo?>(null)
+        private set
+
+    /** What to offer for the assistant model of the selected model, or null (SPEC S2.5). */
+    val assistantStatus: AssistantStatus?
+        get() = AssistantStatus.of(availableAIModels.firstOrNull { it.id == selectedAIModelOrDefault }, assistantDownloads)
+
+    /** Downloads [assistant] where the models are (the server or this device) and refreshes the list. */
+    fun downloadAssistant(assistant: AssistantInfo) {
+        if (assistant.id in assistantDownloads) return
+        assistantDownloads[assistant.id] = 0L
+        val transport = ChatTransports.active
+        ChatViewModel.runBlocking {
+            try {
+                val progress = { bytes: Long -> assistantDownloads[assistant.id] = bytes }
+                val result = if (transport is InAppChatTransport) transport.pull(assistant.id, progress)
+                    else modelsApi.pull(assistant.id, progress)
+                NotificationViewModel.notifyModelDownload(assistant.id, result.isSuccess, result.exceptionOrNull()?.message)
+                if (result.isSuccess) applyCatalog(fetchCatalog())
+            } finally {
+                assistantDownloads.remove(assistant.id)
+            }
+        }
+    }
+
+    fun requestAssistantRemoval(assistant: AssistantInfo) {
+        pendingAssistantRemoval = assistant
+    }
+
+    fun cancelAssistantRemoval() {
+        pendingAssistantRemoval = null
+    }
+
+    /** Removes the assistant model of [pendingAssistantRemoval] and refreshes the list. */
+    fun confirmAssistantRemoval() {
+        val assistant = pendingAssistantRemoval ?: return
+        pendingAssistantRemoval = null
+        val transport = ChatTransports.active
+        ChatViewModel.runBlocking {
+            val result = if (transport is InAppChatTransport) transport.delete(assistant.id) else modelsApi.delete(assistant.id)
+            result.exceptionOrNull()?.let { NotificationViewModel.notifyModelRemovalFailed(assistant.id, it.message) }
+            applyCatalog(fetchCatalog())
+        }
     }
 
     /** Pulls [modelName] on the server (`POST /api/pull`) or, on the in-app transport, onto the device (S3.1), notifies on completion or failure, and refreshes the list. */

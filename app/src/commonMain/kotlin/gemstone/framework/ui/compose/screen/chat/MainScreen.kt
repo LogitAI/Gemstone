@@ -144,6 +144,7 @@ fun MainScreen() {
         }
 
         SettingsDialog()  // opened from the sidebar's user button, in either layout (S2.7)
+        RemoveAssistantDialog()  // confirms removing a helper model (S2.5)
         DeleteChatsDialog()  // confirms deleting one chat or all of them (S2.6)
         NotificationsDialog()  // opened from the sidebar's bell button (S2.10)
     }

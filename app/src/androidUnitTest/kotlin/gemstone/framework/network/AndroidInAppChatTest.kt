@@ -46,7 +46,11 @@ class AndroidInAppChatTest {
             for (chunk in listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>")) emit(chunk)
         }
 
-        override suspend fun pull(modelId: String): Result<Unit> = Result.failure(UnsupportedOperationException("no pull in this test"))
+        override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> =
+            Result.failure(UnsupportedOperationException("no pull in this test"))
+
+        override suspend fun delete(modelId: String): Result<Unit> =
+            Result.failure(UnsupportedOperationException("no delete in this test"))
     }
 
     @BeforeTest

@@ -65,18 +65,18 @@ class AssistantEntry:
     """ A small model that drafts for a larger one (SPEC S1.18). """
     hf_id: str
     kind: str  # "autoregressive" or "diffusion"
-    download_size: int  # bytes of its weights on the Hub, shown before a download
+    download_size: int  # bytes of the files a pull fetches (weights, tokenizer, config), shown before a download
 
 
 # The assistant models of a target, the preferred one first. They are used only when they are in the local
 # store: nothing downloads them but a pull by their own name.
 ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
     "Qwen/Qwen3-4B": (
-        AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_503_300_328),
-        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_860_568),
+        AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_519_182_365),
+        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_861_665),
     ),
-    "google/gemma-4-E2B-it": (AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 157_565_344),),
-    "google/gemma-4-E4B-it": (AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 159_138_208),),
+    "google/gemma-4-E2B-it": (AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228),),
+    "google/gemma-4-E4B-it": (AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092),),
 }
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
@@ -384,6 +384,51 @@ class LocalModel:
         )
 
 
+class _Stopped(Exception):
+    """ Raised in a download whose reader went away. """
+
+
+def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
+    """
+    Run `download(tqdm_class)` on a thread and yield the bytes it has so far whenever `interval` seconds
+    brought new ones. Raises what it raised. Closing the iterator ends it at its next report of progress.
+    """
+    from huggingface_hub.utils import tqdm
+    completed, stopped, done, failure = [0], threading.Event(), threading.Event(), []
+
+    class Bar(tqdm):
+        def __init__(self, *args, **kwargs):
+            self.so_far = kwargs.get("initial") or 0  # of a download that goes on
+            super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            if stopped.is_set():
+                raise _Stopped()
+            self.so_far += n or 0
+            completed[0] = max(completed[0], int(self.so_far))  # Xet shows two bars for one file
+            return super().update(n)
+
+    def run():
+        try:
+            download(Bar)
+        except BaseException as e:
+            failure.append(e)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="gemstone-download", daemon=True).start()
+    seen = 0
+    try:
+        while not done.wait(interval):
+            if completed[0] > seen:
+                seen = completed[0]
+                yield seen
+    finally:
+        stopped.set()
+    if failure:
+        raise failure[0]
+
+
 class HFStore:
     """
     The local Hugging Face cache as the model store: `cache_dir` (a `hub` directory), or the default
@@ -427,8 +472,8 @@ class HFStore:
     def download_iter(self, hf_id: str) -> Iterator[dict]:
         """
         Download the repository's `PULL_PATTERNS` files one by one, yielding Ollama pull progress
-        (`status`, `digest`, `total`, `completed`) before and after each file. The Hub reports file
-        sizes, so the progress is per file, not per byte.
+        (`status`, `digest`, `total`, `completed`) before and after each file, and twice a second while
+        its bytes arrive. Closing the iterator stops the download at its next bytes.
 
         Each file is fetched at the revision `main`, not at the commit hash: huggingface_hub writes
         `refs/main` only for a named revision, and loading offline with the default revision
@@ -451,7 +496,9 @@ class HFStore:
         for name, size in files:
             event = dict(status=f"pulling {name}", digest=name, total=size, completed=0)
             yield dict(event)
-            huggingface_hub.hf_hub_download(hf_id, name, revision="main", cache_dir=self.cache_dir)
+            for completed in _with_progress(lambda bar: huggingface_hub.hf_hub_download(
+                    hf_id, name, revision="main", cache_dir=self.cache_dir, tqdm_class=bar)):
+                yield {**event, "completed": min(completed, size)}
             yield {**event, "completed": size}
 
     def _repos(self) -> Iterable:
@@ -1027,7 +1074,19 @@ class Registry:
     def delete(self, hf_id: str) -> bool:
         """ Unload `hf_id` if resident (after its generations) and remove it from the store. """
         self.unload(hf_id)
+        self.unload_targets_of(hf_id)
         return self.store.delete(hf_id)
+
+    def unload_targets_of(self, assistant: str) -> None:
+        """
+        Unload the models that `assistant` drafts for (after their generations), after it came into the store or
+        before it leaves: an engine gets its drafter when it loads, so the next request loads it anew (SPEC S1.18).
+        """
+        if self.speculation == "off":
+            return
+        for target, assistants in ASSISTANTS.items():
+            if any(a.hf_id == assistant for a in assistants):
+                self.unload(target)
 
 
 registry = Registry()

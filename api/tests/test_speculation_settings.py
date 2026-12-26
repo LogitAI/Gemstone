@@ -92,9 +92,10 @@ def test_the_model_list_shows_the_download_before_it_happens(make, client):  # n
     models = client.get("/api/models").json()
 
     assert models[TARGET]["assistants"] == [
-        dict(hf_id=AUTOREGRESSIVE, kind="autoregressive", download_size=1_503_300_328, downloaded=True),
-        dict(hf_id=DIFFUSION, kind="diffusion", download_size=1_074_860_568, downloaded=False)]
-    assert "assistants" not in models["qwen3"]
+        dict(hf_id=AUTOREGRESSIVE, kind="autoregressive", download_size=1_519_182_365, downloaded=True),
+        dict(hf_id=DIFFUSION, kind="diffusion", download_size=1_074_861_665, downloaded=False)]
+    assert models[TARGET]["speculation"] == "off"
+    assert not {"assistants", "speculation"} & set(models["qwen3"])
     assert s["store"].downloads == []
 
 
@@ -112,6 +113,26 @@ def test_the_assistant_counts_in_the_memory_estimate(make, mode, stays):  # noqa
     assert (SMOL in {m["hf_id"] for m in reg.loaded()}) == stays
     assert next(m["size"] for m in reg.loaded() if m["hf_id"] == TARGET) == (700 if stays else 1000)
     assert estimate_memory(s["store"].get(TARGET)) == 700
+
+
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_a_drafter_that_comes_or_goes_reloads_its_target(make, client, mode):  # noqa: F811
+    """ An engine gets its drafter when it loads. Other models, and every model while drafting is off, stay. """
+    s = make(speculation=mode)
+    s["store"].models[TARGET] = s["store"]._entry(TARGET)
+    reg, stays = s["registry"], {SMOL, TARGET} if mode == "off" else {SMOL}
+
+    def loaded_after(change):
+        for hf_id in (SMOL, TARGET):
+            reg.release(reg.acquire(hf_id))
+        assert change().status_code == 200
+        return {m["hf_id"] for m in reg.loaded()}
+
+    pull = lambda stream: client.post("/api/pull", json={"model": DIFFUSION, "stream": stream})  # noqa: E731
+    assert loaded_after(lambda: pull(True)) == stays
+    assert loaded_after(lambda: pull(False)) == stays
+    assert loaded_after(lambda: client.request("DELETE", "/api/delete", json={"model": DIFFUSION})) == stays
+    assert s["store"].get(DIFFUSION) is None
 
 
 def test_ps_reports_the_mode(make, client):  # noqa: F811

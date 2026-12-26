@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
  * with what `gemstone_ondevice` would return, encoded as JSON.
  */
 class PythonInAppEngineTest {
-    private class FakePython(private val frames: List<String>) : PythonBridge {
+    private class FakePython(private val frames: List<String>, private val json: Boolean = false) : PythonBridge {
         val executed = mutableListOf<String>()
         val evaluated = mutableListOf<String>()
         private var next = 0
@@ -33,7 +33,7 @@ class PythonInAppEngineTest {
                 "models()" in expression -> """[{"id": "smollm2-135m-instruct", "hf_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
                     "model_name": "SmolLM2 135M Instruct", "model_description": "small"},
                     {"id": "bare", "hf_id": "x/bare"}]"""
-                "next(" in expression -> if (next < frames.size) Json.encodeToString(frames[next++]) else "null"
+                "next(" in expression -> if (next < frames.size) frames[next++].let { if (json) it else Json.encodeToString(it) } else "null"
                 else -> error("unexpected expression $expression")
             }
         }
@@ -60,7 +60,29 @@ class PythonInAppEngineTest {
         engine.models()
         val configures = python.executed.filter { "configure(" in it }
         assertEquals(1, configures.size, python.executed.toString())
-        assertTrue("\"/data/it's/hf\"" in configures.single(), configures.single())
+        assertTrue("(\"/data/it's/hf\", speculation=\"auto\", quantization={})" in configures.single(), configures.single())
+    }
+
+    @Test
+    fun theFormatOfAModelIsPassedByItsName() = runBlocking {
+        val python = FakePython(emptyList())
+        PythonInAppEngine(python, "/data/hf", mapOf("x/big" to "q4_0")).models()
+        assertTrue(python.executed.any { "quantization={\"x/big\":\"q4_0\"}" in it }, python.executed.toString())
+    }
+
+    @Test
+    fun aPullReportsItsBytesAndClosesItsIteratorAlsoWhenItFails() = runBlocking {
+        val steps = listOf("""{"digest": "a", "total": 9, "completed": 9}""", """{"digest": "b", "total": 5, "completed": 3}""")
+        val python = FakePython(steps, json = true)
+        val bytes = mutableListOf<Long>()
+        assertTrue(PythonInAppEngine(python, "/data/hf").pull("x/helper") { bytes += it }.isSuccess)
+        assertEquals(listOf(9L, 12L), bytes)
+        assertTrue(python.executed.any { "pull_steps(\"x/helper\")" in it }, python.executed.toString())
+        assertTrue(".close()" in python.executed.last(), python.executed.last())
+
+        val failing = FakePython(listOf("""{"error": "offline"}"""), json = true)
+        assertTrue(PythonInAppEngine(failing, "/data/hf").pull("x/helper") {}.isFailure)
+        assertTrue(".close()" in failing.executed.last(), failing.executed.last())
     }
 
     @Test

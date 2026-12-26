@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,11 +44,13 @@ object PmpPythonBridge : PythonBridge {
  * JSON string literals (valid Python literals), and results come back through `json.dumps`. The chat
  * generator is kept in a `__main__` global per reply and advanced one frame per `eval`, so frames stream as
  * they are produced; the generator is closed (releasing the model lease) however the flow ends.
- * [modelsDir] is the app's HF_HOME; `configure` runs once, before the first call.
+ * [modelsDir] is the app's HF_HOME, and [quantization] the weight format of each model that needs one, by its
+ * Hugging Face id. An assistant model that is downloaded is used where it is faster (`auto`). `configure` runs once, before the first call.
  */
 class PythonInAppEngine(
     private val python: PythonBridge,
     private val modelsDir: String,
+    private val quantization: Map<String, String> = emptyMap(),
 ) : InAppEngine {
     @Volatile private var configured = false
     private val lock = Any()
@@ -56,7 +59,11 @@ class PythonInAppEngine(
         if (configured) return
         synchronized(lock) {
             if (configured) return
-            python.exec("import json\nimport gemstone_ondevice\ngemstone_ondevice.configure(${literal(modelsDir)})")
+            val formats = JsonObject(quantization.mapValues { JsonPrimitive(it.value) })
+            python.exec(
+                "import json\nimport gemstone_ondevice\n" +
+                    "gemstone_ondevice.configure(${literal(modelsDir)}, speculation=\"auto\", quantization=$formats)"
+            )
             configured = true
         }
     }
@@ -66,30 +73,43 @@ class PythonInAppEngine(
         parseModels(python.eval("json.dumps(gemstone_ondevice.models())"))
     }
 
-    /** `gemstone_ondevice.pull`: downloads into [modelsDir]; a Python exception becomes the failure. */
-    override suspend fun pull(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    /** `gemstone_ondevice.pull_steps`: downloads into [modelsDir]; a Python exception becomes the failure. */
+    override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             ensureConfigured()
-            python.exec("gemstone_ondevice.pull(${literal(modelId)})")
+            val progress = PullProgress()
+            iterate("gemstone_ondevice.pull_steps(${literal(modelId)})") { onProgress(progress.accept(it.toString())) }
+        }
+    }
+
+    /** `gemstone_ondevice.delete`; a Python exception becomes the failure. */
+    override suspend fun delete(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureConfigured()
+            python.exec("gemstone_ondevice.delete(${literal(modelId)})")
+        }
+    }
+
+    /** Gives [onItem] each item of the Python [iterator] as JSON, and closes it however this ends. */
+    private inline fun iterate(iterator: String, onItem: (JsonElement) -> Unit) {
+        val name = "_gemstone_iterator_${counter.incrementAndGet()}"
+        python.exec("$name = iter($iterator)")
+        try {
+            while (true) {
+                val item = Json.parseToJsonElement(python.eval("json.dumps(next($name, None))"))
+                if (item is JsonNull) break
+                onItem(item)
+            }
+        } finally {
+            python.exec("$name.close()\ndel $name")
         }
     }
 
     override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = flow {
         ensureConfigured()
-        val name = "_gemstone_chat_${counter.incrementAndGet()}"
-        python.exec(
-            "$name = iter(gemstone_ondevice.chat(${literal(modelId)}, " +
-                "json.loads(${literal(historyJson(history))}), ${literal(message)}))"
-        )
-        try {
-            while (true) {
-                val frame = Json.parseToJsonElement(python.eval("json.dumps(next($name, None))"))
-                if (frame is JsonNull) break
-                emit(frame.jsonPrimitive.content)
-            }
-        } finally {
-            python.exec("$name.close()\ndel $name")
-        }
+        iterate(
+            "gemstone_ondevice.chat(${literal(modelId)}, json.loads(${literal(historyJson(history))}), ${literal(message)})"
+        ) { emit(it.jsonPrimitive.content) }
     }.flowOn(Dispatchers.IO)
 
     companion object {
@@ -103,12 +123,11 @@ class PythonInAppEngine(
             JsonArray(history.map { JsonObject(mapOf("role" to JsonPrimitive(it.role), "content" to JsonPrimitive(it.content))) })
                 .toString()
 
-        /** `inapp.models()` as JSON: dicts with `id`, `hf_id`, `model_name`, `model_description`. */
+        /** `inapp.models()` as JSON: the entries of `GET /api/models` as a list, each with its `id` and `hf_id`. */
         fun parseModels(json: String): List<ModelInfo> = Json.parseToJsonElement(json).jsonArray.map { element ->
             val obj = element.jsonObject
             fun text(key: String) = obj[key]?.jsonPrimitive?.contentOrNull
-            val id = text("id") ?: text("hf_id") ?: ""
-            ModelInfo(id, text("model_name") ?: text("hf_id") ?: id, text("model_description") ?: "")
+            ModelInfo.of(text("id") ?: text("hf_id") ?: "", obj)
         }
     }
 }

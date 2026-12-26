@@ -19,7 +19,11 @@ class TransportSelectionTest {
         override suspend fun models(): List<ModelInfo> = emptyList()
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
 
-        override suspend fun pull(modelId: String): Result<Unit> = Result.failure(UnsupportedOperationException("no pull in this test"))
+        override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> =
+            Result.failure(UnsupportedOperationException("no pull in this test"))
+
+        override suspend fun delete(modelId: String): Result<Unit> =
+            Result.failure(UnsupportedOperationException("no delete in this test"))
     }
 
     @AfterTest

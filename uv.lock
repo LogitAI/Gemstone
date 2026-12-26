@@ -373,7 +373,7 @@ dev = [
 requires-dist = [
     { name = "bs4", specifier = ">=0.0.2" },
     { name = "fastapi", specifier = ">=0.115.12" },
-    { name = "huggingface-hub", specifier = ">=0.31.2" },
+    { name = "huggingface-hub", specifier = ">=1.31.0" },
     { name = "psutil", specifier = ">=7.0" },
     { name = "python-dotenv", specifier = ">=1.1.0" },
     { name = "requests", specifier = ">=2.32" },

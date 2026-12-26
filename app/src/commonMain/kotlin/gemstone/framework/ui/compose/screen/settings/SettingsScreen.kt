@@ -20,6 +20,7 @@ import gemstone.framework.network.ServerAddress
 import gemstone.framework.network.http.serverSettings
 import gemstone.framework.ui.compose.theme.AppColorSet.Companion.ColorSet
 import gemstone.framework.ui.compose.theme.ThemeMode
+import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatViewModel
 import gemstone.framework.ui.viewmodel.NotificationViewModel
 import gemstone.framework.ui.viewmodel.SettingsViewModel
@@ -126,6 +127,26 @@ fun DeleteChatsDialog() {
         },
         dismissButton = {
             TextButton(onClick = { ChatViewModel.cancelDeletion() }) { Text(stringResource(Res.string.settings_cancel)) }
+        }
+    )
+}
+
+
+/** Confirms removing a downloaded assistant model (SPEC S2.5). It names the model, which can also be one to chat with. */
+@Composable
+fun RemoveAssistantDialog() {
+    val assistant = AIModelViewModel.pendingAssistantRemoval ?: return
+    AlertDialog(
+        onDismissRequest = { AIModelViewModel.cancelAssistantRemoval() },
+        title = { Text(stringResource(Res.string.assistant_remove_title)) },
+        text = { Text(stringResource(Res.string.assistant_remove_text, assistant.id)) },
+        confirmButton = {
+            TextButton(onClick = { AIModelViewModel.confirmAssistantRemoval() }) {
+                Text(stringResource(Res.string.chat_delete_confirm), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { AIModelViewModel.cancelAssistantRemoval() }) { Text(stringResource(Res.string.settings_cancel)) }
         }
     )
 }
