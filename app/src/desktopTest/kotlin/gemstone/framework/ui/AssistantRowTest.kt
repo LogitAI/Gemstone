@@ -78,6 +78,10 @@ class AssistantRowTest {
         waitForText(button)
         onNodeWithText(button).performClick()
         waitForText("Downloading helper model... 25%")
+        onNodeWithContentDescription("Cancel the download").performClick()
+        waitForText(button)
+        onNodeWithText(button).performClick()
+        waitForText("Downloading helper model... 25%")
         engine.arrived.complete(Unit)
         waitForText("Helper model for faster replies is ready")
 

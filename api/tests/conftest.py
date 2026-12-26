@@ -82,6 +82,12 @@ def capability_skip_reason(capability, engine=None):
             from torchnative.compile import in_background  # noqa: F401
         except ImportError as e:
             return f"compiling in the background unavailable on torchnative {version}: {e}"
+    elif capability == "gemma_quantizer":
+        import torch
+        try:
+            torch.ones(2, dtype=torch.uint8) >> 4  # how transformers' Gemma quantizer unpacks its weights
+        except NotImplementedError as e:
+            return f"transformers' Gemma quantizer does not run on torchnative {version}, no >> for uint8: {e}"
     elif capability == "gemma4":
         import torch
         try:

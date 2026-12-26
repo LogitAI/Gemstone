@@ -1,7 +1,9 @@
 package gemstone.framework.network
 
 import gemstone.framework.ui.viewmodel.ChatMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -75,10 +77,18 @@ class PythonInAppEngine(
 
     /** `gemstone_ondevice.pull_steps`: downloads into [modelsDir]; a Python exception becomes the failure. */
     override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             ensureConfigured()
             val progress = PullProgress()
-            iterate("gemstone_ondevice.pull_steps(${literal(modelId)})") { onProgress(progress.accept(it.toString())) }
+            iterate("gemstone_ondevice.pull_steps(${literal(modelId)})") {
+                ensureActive()  // cancelled: the iterator is closed, which stops the download
+                onProgress(progress.accept(it.toString()))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 

@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import engine as engine_module
 from api.src.main.settings import SessionKVCache
-from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason, is_torchnative
+from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason
 from api.tests.test_dflash import PROMPTS, REQUESTS, run, save
 
 
@@ -283,8 +283,9 @@ def make_quantised_target(folder):
 
 
 def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafter_folder):
-    if is_torchnative():
-        pytest.skip("transformers' Gemma quantizer on torchnative is not checked yet (#307)")
+    reason = capability_skip_reason("gemma_quantizer")
+    if reason:
+        pytest.skip(reason)
     engine = load(make_quantised_target(tmp_path), drafter_folder)
     assert type(engine.model.get_input_embeddings()).__name__ == "QuantizedEmbedding"
     drafted = []

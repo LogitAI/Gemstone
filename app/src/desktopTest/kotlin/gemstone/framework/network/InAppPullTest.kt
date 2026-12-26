@@ -4,6 +4,7 @@ import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatMessage
 import gemstone.framework.ui.viewmodel.NotificationViewModel
 import gemstone.framework.ui.viewmodel.webSocketClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlin.test.AfterTest
@@ -30,16 +31,20 @@ class InAppPullTest {
         override suspend fun delete(modelId: String): Result<Unit> {
             if (fails) return Result.failure(LookupError("model '$modelId' is not on this device"))
             helperStored = false
+            deleted += modelId
             return Result.success(Unit)
         }
 
         var helperStored = false
+        var hangs: CompletableDeferred<Unit>? = null
+        val deleted = mutableListOf<String>()
         val status = mutableListOf<AssistantStatus?>()
 
         override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> {
             pulled += modelId
             if (modelId == HELPER) {
                 onProgress(50)
+                hangs?.await()
                 status += AIModelViewModel.assistantStatus
                 if (!fails) helperStored = true
                 return if (fails) Result.failure(LookupError("offline")) else Result.success(Unit)
@@ -130,6 +135,26 @@ class InAppPullTest {
         AIModelViewModel.confirmAssistantRemoval()
         waitFor("the button again") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
         assertEquals(null, AIModelViewModel.pendingAssistantRemoval)
+    }
+
+    @Test
+    fun aCancelledHelperDownloadLeavesNothingAndCanStartAgain() {
+        val engine = withHelper()
+        val helper = AssistantInfo(HELPER, 200, false)
+        AIModelViewModel.cancelAssistantDownload(helper)  // nothing to cancel
+        engine.hangs = CompletableDeferred()
+        AIModelViewModel.downloadAssistant(helper)
+        waitFor("the progress") { AIModelViewModel.assistantStatus == AssistantStatus.Downloading(helper, 0.25f) }
+
+        AIModelViewModel.cancelAssistantDownload(helper)
+        waitFor("the button again") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
+        assertEquals(listOf(HELPER), engine.deleted, "what it had is removed")
+        assertTrue(NotificationViewModel.items.isEmpty(), "the user knows: no notification")
+
+        engine.hangs = null
+        AIModelViewModel.downloadAssistant(helper)
+        waitFor("the finished download") { AIModelViewModel.assistantStatus is AssistantStatus.Downloaded }
+        assertEquals(listOf(HELPER), engine.deleted)
     }
 
     @Test

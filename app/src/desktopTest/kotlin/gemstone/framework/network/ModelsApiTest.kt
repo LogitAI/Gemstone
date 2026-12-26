@@ -2,8 +2,15 @@ package gemstone.framework.network
 
 import com.sun.net.httpserver.HttpServer
 import gemstone.framework.network.http.ModelsApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,6 +60,30 @@ class ModelsApiTest {
         status = 200
         answer = """{"status": "pulling a", "digest": "a", "total": 10, "completed": 5}"""
         assertTrue(api.pull("x/y").isFailure)
+    }
+
+    @Test
+    fun cancellingAPullClosesTheConnectionSoThatTheServerStops() = runBlocking {
+        val closed = CountDownLatch(1)
+        server.removeContext("/")
+        server.createContext("/") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            try {
+                repeat(1000) {
+                    exchange.responseBody.write("""{"digest": "a", "total": 9000, "completed": $it}
+""".encodeToByteArray())
+                    exchange.responseBody.flush()
+                    Thread.sleep(10)
+                }
+            } catch (_: IOException) {
+                closed.countDown()
+            }
+        }
+        val started = CompletableDeferred<Unit>()
+        val pull = launch(Dispatchers.Default) { api.pull("someone/helper") { started.complete(Unit) } }
+        started.await()
+        pull.cancelAndJoin()
+        assertTrue(closed.await(5, TimeUnit.SECONDS))
     }
 
     @Test

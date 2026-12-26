@@ -13,6 +13,11 @@ import gemstone.framework.network.ChatTransport
 import gemstone.framework.network.ChatTransports
 import gemstone.framework.network.InAppChatTransport
 import gemstone.framework.network.websocket.ChatWebSocketClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 
 /** The server transport (S1.4); [ChatTransports.active] is the one in use (S3.1). */
@@ -56,30 +61,56 @@ object AIModelViewModel {
 
     /** Bytes so far of each assistant model being downloaded, by its id. */
     private val assistantDownloads = mutableStateMapOf<String, Long>()
+    private val cancelledDownloads = mutableStateMapOf<String, Unit>()
+    private val assistantJobs = mutableMapOf<String, Job>()
     /** The assistant model the user asked to remove, until confirmed or cancelled. */
     var pendingAssistantRemoval by mutableStateOf<AssistantInfo?>(null)
         private set
 
     /** What to offer for the assistant model of the selected model, or null (SPEC S2.5). */
     val assistantStatus: AssistantStatus?
-        get() = AssistantStatus.of(availableAIModels.firstOrNull { it.id == selectedAIModelOrDefault }, assistantDownloads)
+        get() = AssistantStatus.of(availableAIModels.firstOrNull { it.id == selectedAIModelOrDefault }, assistantDownloads, cancelledDownloads.keys)
 
     /** Downloads [assistant] where the models are (the server or this device) and refreshes the list. */
     fun downloadAssistant(assistant: AssistantInfo) {
         if (assistant.id in assistantDownloads) return
         assistantDownloads[assistant.id] = 0L
         val transport = ChatTransports.active
-        ChatViewModel.runBlocking {
+        val job = ChatViewModel.runBlocking {
             try {
                 val progress = { bytes: Long -> assistantDownloads[assistant.id] = bytes }
                 val result = if (transport is InAppChatTransport) transport.pull(assistant.id, progress)
                     else modelsApi.pull(assistant.id, progress)
                 NotificationViewModel.notifyModelDownload(assistant.id, result.isSuccess, result.exceptionOrNull()?.message)
                 if (result.isSuccess) applyCatalog(fetchCatalog())
-            } finally {
-                assistantDownloads.remove(assistant.id)
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { discardDownload(transport, assistant.id) }
+                throw e
             }
         }
+        assistantJobs[assistant.id] = job
+        job.invokeOnCompletion {  // also when it was cancelled before it began
+            assistantJobs.remove(assistant.id)
+            cancelledDownloads.remove(assistant.id)
+            assistantDownloads.remove(assistant.id)
+        }
+    }
+
+    /** Stops the download of [assistant] and removes what it had. */
+    fun cancelAssistantDownload(assistant: AssistantInfo) {
+        val job = assistantJobs[assistant.id] ?: return
+        cancelledDownloads[assistant.id] = Unit
+        job.cancel()
+    }
+
+    /** Removes the files of the stopped download [id], which would only take up space. */
+    private suspend fun discardDownload(transport: ChatTransport, id: String) {
+        // The failure to expect is that nothing was stored yet
+        if (transport is InAppChatTransport) transport.delete(id) else {
+            delay(1_000)  // the server notices the closed connection within half a second
+            modelsApi.delete(id)
+        }
+        applyCatalog(fetchCatalog())
     }
 
     fun requestAssistantRemoval(assistant: AssistantInfo) {

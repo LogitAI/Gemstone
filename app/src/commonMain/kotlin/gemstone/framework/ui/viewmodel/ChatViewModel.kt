@@ -141,9 +141,7 @@ object ChatViewModel {
     const val DELETE_ALL = "*"
     private var observing = false
 
-    fun runBlocking(block: suspend CoroutineScope.() -> Unit) {
-        coroutineScope.launch { block() }
-    }
+    fun runBlocking(block: suspend CoroutineScope.() -> Unit): Job = coroutineScope.launch { block() }
 
     // Collect the client's events from the first use on, not from the first prompt: a session opened by
     // selecting a model (S2.5) must get its reply too, and a SharedFlow drops what nobody collects (#233).

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+import contextlib
 import gc
 import importlib
 import json
@@ -395,8 +396,9 @@ class _Stopped(Exception):
 
 def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
     """
-    Run `download(tqdm_class)` on a thread and yield the bytes it has so far whenever `interval` seconds
-    brought new ones. Raises what it raised. Closing the iterator ends it at its next report of progress.
+    Run `download(tqdm_class)` on a thread and yield the bytes it has so far every `interval` seconds, new ones
+    or not, so that a reader can stop while the network hangs. Raises what it raised. Closing the iterator ends the
+    download at its next bytes, and waits a moment for that.
     """
     from huggingface_hub.utils import tqdm
     completed, stopped, done, failure = [0], threading.Event(), threading.Event(), []
@@ -422,14 +424,12 @@ def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
             done.set()
 
     threading.Thread(target=run, name="gemstone-download", daemon=True).start()
-    seen = 0
     try:
         while not done.wait(interval):
-            if completed[0] > seen:
-                seen = completed[0]
-                yield seen
+            yield completed[0]
     finally:
         stopped.set()
+        done.wait(5)
     if failure:
         raise failure[0]
 
@@ -501,9 +501,10 @@ class HFStore:
         for name, size in files:
             event = dict(status=f"pulling {name}", digest=name, total=size, completed=0)
             yield dict(event)
-            for completed in _with_progress(lambda bar: huggingface_hub.hf_hub_download(
-                    hf_id, name, revision="main", cache_dir=self.cache_dir, tqdm_class=bar)):
-                yield {**event, "completed": min(completed, size)}
+            with contextlib.closing(_with_progress(lambda bar: huggingface_hub.hf_hub_download(
+                    hf_id, name, revision="main", cache_dir=self.cache_dir, tqdm_class=bar))) as steps:
+                for completed in steps:
+                    yield {**event, "completed": min(completed, size)}
             yield {**event, "completed": size}
 
     def _repos(self) -> Iterable:
