@@ -56,7 +56,7 @@ class _Uncompiled:
 def stand_in(engine):
     """ The engine with a copy of its own model where the compiled one would be. """
     held, engine._compiled = engine._compiled, copy.copy(engine.model)
-    engine._compiled.torchnative_compile = {"background": SimpleNamespace(busy=nullcontext)}
+    engine._compiled.torchnative_compile = {"background": SimpleNamespace(busy=nullcontext, ready=True)}
     yield engine
     engine._compiled = held
 
@@ -90,6 +90,21 @@ def test_a_session_changes_between_the_two_kinds_of_cache(stand_in):
         assert got == want, f"turn {turn}"
         for talk, reply in ((messages, got), (want_messages, want)):
             talk += [{"role": "assistant", "content": reply}, {"role": "user", "content": "Go on."}]
+
+
+def test_until_the_graphs_are_there_a_session_has_a_growing_cache(stand_in):
+    background = stand_in._compiled.torchnative_compile["background"]
+    with _Uncompiled(stand_in):
+        want, _ = _talk(stand_in, GREEDY)
+    background.ready = False
+    kv, messages, replies = SessionKVCache(), [], []
+    for turn, question in enumerate(("Name a bird.", "And one that cannot fly?", "Where does it live?")):
+        background.ready = turn == 2  # the compile ends during the session
+        messages.append({"role": "user", "content": question})
+        replies.append(_reply(stand_in, messages, session_kv=kv, **GREEDY))
+        messages.append({"role": "assistant", "content": replies[-1]})
+        assert bool(kv.past_key_values.is_compileable) == background.ready, f"turn {turn}"
+    assert replies == want[:3]
 
 
 def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
