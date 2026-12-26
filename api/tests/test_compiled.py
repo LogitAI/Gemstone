@@ -6,6 +6,8 @@ through the turns of a session. PyTorch must not get another path, so the sessio
 preallocated cache is checked there with the engine's own model in the compiled one's place.
 """
 import copy
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,6 +56,7 @@ class _Uncompiled:
 def stand_in(engine):
     """ The engine with a copy of its own model where the compiled one would be. """
     held, engine._compiled = engine._compiled, copy.copy(engine.model)
+    engine._compiled.torchnative_compile = {"background": SimpleNamespace(busy=nullcontext)}
     yield engine
     engine._compiled = held
 
@@ -135,6 +138,7 @@ def test_replies_are_the_same_during_the_compile_and_with_its_graphs(quantizatio
         while not background._done.is_set():
             assert _reply(engine, ASK, **(GREEDY, SAMPLED)[during % 2]) == want[during % 2], "another reply during the compile"
             during += 1
+            background.wait(2)  # it rests while a reply runs: leave it time in between
         assert during and background.ready, background.error
         made = compiler.stats["translate"]
         missed = compiler.stats.get("missed", 0)

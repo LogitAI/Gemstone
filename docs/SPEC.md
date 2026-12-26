@@ -333,7 +333,8 @@ Implemented (#84), `api/src/main/engine.py`:
 - On torchnative and the CPU the exclusive path runs a model that is compiled in the background
   (`torchnative.compile.in_background`, torchnative#582; `Engine(compiled=False)` turns it off). It
   shares the weights and answers at once: a forward whose graph is not ready yet runs uncompiled, so
-  no request waits for a compile, and the replies are the same before, during and after it. Its
+  no request waits for a compile, and the replies are the same before, during and after it. The
+  compile rests while any request runs, batched ones included, for at most a minute in all. Its
   requests and sessions keep their KV in a preallocated `StaticCache` with room for the prompt and
   `max_new_tokens`; only the part in use is backed by memory. A request with extra `generate`
   arguments (drafting), an architecture without a plain static cache for every layer (sliding

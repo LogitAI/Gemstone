@@ -398,7 +398,10 @@ class Engine:
             )
         if timed is not None:
             chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
-        yield from chunks
+        fast = self._compiled
+        # The compile rests while a request runs, a batched one too: they would share the cores.
+        with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
+            yield from chunks
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
