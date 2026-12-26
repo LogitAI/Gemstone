@@ -1058,7 +1058,8 @@ a line that it is ready, with a button to remove it. Removing asks first and nam
 one to chat with. The sizes and names come from the model list. With the server's `speculation` `off`
 (its default) there is no row: the server would not use the drafter. The in-app engine is configured with `auto`
 (S3.1). A download goes on when another model is selected. Cancelling it, with the button next to the
-progress, stops it and removes the files it had. Closing the connection of a `POST /api/pull` stops that download too; the
+progress, stops it and removes the files it had. Closing the connection of a `POST /api/pull` stops that download too (with Xet only when no
+other download runs in the process, because Xet can end all of them or none); the
 files that were complete stay for a later pull, and the one that was not starts anew.
 Code: `AssistantStatus` and `PullProgress` in `ModelCatalog.kt`, `AIModelViewModel`, `SideScreen.kt`. Tests:
 `AssistantStatusTest` (commonTest), `InAppPullTest`, `ModelsApiTest` (desktopTest).

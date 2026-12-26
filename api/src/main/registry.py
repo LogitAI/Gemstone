@@ -394,11 +394,25 @@ class _Stopped(Exception):
     """ Raised in a download whose reader went away. """
 
 
+def _abort_xet() -> None:
+    """ End the Xet downloads of this process. Xet ignores what its progress report raises, and goes on to the end. """
+    try:
+        from huggingface_hub.utils._xet import abort_xet_session
+    except ImportError:  # not a public name
+        return
+    abort_xet_session()
+
+
+_downloads = 0  # under way in this process
+_downloads_lock = threading.Lock()
+
+
 def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
     """
     Run `download(tqdm_class)` on a thread and yield the bytes it has so far every `interval` seconds, new ones
     or not, so that a reader can stop while the network hangs. Raises what it raised. Closing the iterator ends the
-    download at its next bytes, and waits a moment for that.
+    download at its next bytes, and waits a moment for that. A Xet download ends only when it is the one download
+    under way: Xet can end all of a process or none.
     """
     from huggingface_hub.utils import tqdm
     completed, stopped, done, failure = [0], threading.Event(), threading.Event(), []
@@ -421,15 +435,26 @@ def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
         except BaseException as e:
             failure.append(e)
         finally:
+            global _downloads
+            with _downloads_lock:
+                _downloads -= 1
             done.set()
 
+    global _downloads
+    with _downloads_lock:
+        _downloads += 1
     threading.Thread(target=run, name="gemstone-download", daemon=True).start()
     try:
         while not done.wait(interval):
             yield completed[0]
     finally:
         stopped.set()
-        done.wait(5)
+        if not done.wait(0.5):
+            with _downloads_lock:
+                alone = _downloads == 1
+            if alone:
+                _abort_xet()
+            done.wait(5)
     if failure:
         raise failure[0]
 

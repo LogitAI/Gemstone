@@ -544,6 +544,22 @@ def test_a_download_reports_its_bytes_stops_when_closed_and_passes_errors_on():
         list(_with_progress(fails))
 
 
+def test_a_download_that_ignores_the_stop_is_aborted_unless_another_one_runs(monkeypatch):
+    """ Xet swallows what its progress report raises, and its one abort ends every download of the process. """
+    import threading
+    from api.src.main import registry
+
+    ends, aborted = {"one": threading.Event(), "two": threading.Event()}, []
+    monkeypatch.setattr(registry, "_abort_xet", lambda: (aborted.append(1), [e.set() for e in ends.values()]))
+    one, two = (registry._with_progress(lambda bar, end=end: end.wait(20), interval=0.01) for end in ends.values())
+    next(one), next(two)
+    threading.Timer(0.7, ends["one"].set).start()
+    one.close()
+    assert not aborted and not ends["two"].is_set()
+    two.close()
+    assert aborted == [1]
+
+
 def test_show_reports_parameters_and_details_of_a_hugging_face_model(make, client):
     s = make()
     info = s["store"].models[QWEN]
