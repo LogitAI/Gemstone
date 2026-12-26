@@ -15,7 +15,7 @@ dependencies = [
     "python-dotenv>=1.1.0",
     "requests>=2.32",  # utils/web_search.py
     "huggingface_hub>=0.31.2",
-    "transformers>=5.19",  # continuous batching under the plain `sdpa` name (5.19); tested through 5.23
+    "transformers>=5.22,<5.28",  # what the tests passed with: 5.22.0, 5.23.0, 5.24.1, 5.27.1 (SPEC S1.11). A minor release may rename arguments
     "psutil>=7.0",  # transformers sizes the paged KV cache on CPU from psutil; without it continuous batching cannot start
 ]
 

@@ -21,6 +21,7 @@ from transformers.models.qwen3.modeling_qwen3 import (
     eager_attention_forward, rotate_half,
 )
 
+from ...kv_cache import cache_argument
 from .configuration_qwen3_assistant import Qwen3AssistantConfig
 
 
@@ -36,7 +37,9 @@ class Qwen3AssistantAttention(Qwen3Attention):
         self.is_causal = False  # the block sees itself both ways
 
     def forward(self, hidden_states, context_hidden_states, position_embeddings, attention_mask=None,
-                past_key_values=None, **kwargs):
+                **kwargs):
+        cache = kwargs.pop(cache_argument(), None)
+
         def heads(projected):
             return projected.unflatten(-1, (-1, self.head_dim))
 
@@ -48,8 +51,8 @@ class Qwen3AssistantAttention(Qwen3Attention):
         value = heads(self.v_proj(both)).transpose(1, 2)
         query = query * cos[:, :, -length:] + rotate_half(query) * sin[:, :, -length:]
         key = key * cos + rotate_half(key) * sin
-        if past_key_values is not None:
-            key, value = past_key_values.update(key, value, self.layer_idx)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         attn_output, attn_weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
@@ -95,7 +98,7 @@ class Qwen3AssistantModel(Qwen3AssistantPreTrainedModel):
         self.post_init()
 
     def forward(self, noise_embeds, context_hidden_states, attention_mask=None, position_ids=None,
-                past_key_values=None, **kwargs):
+                **kwargs):
         """
         `noise_embeds` are the block's embeddings, `context_hidden_states` the target's hidden states of the
         tokens accepted since the last call, joined along the last dimension. `position_ids` are those tokens'
@@ -103,16 +106,18 @@ class Qwen3AssistantModel(Qwen3AssistantPreTrainedModel):
         the last accepted token). With a reused session cache the target reads only the new tokens, so there are
         more positions than hidden states: the last ones belong to them. `attention_mask` is not needed and not
         read: `generate` drafts for one sequence without padding, and every position the cache holds is visible.
+        The KV cache comes under transformers' own name for it (`cache_argument`).
         """
+        cache = kwargs.pop(cache_argument(), None)
         context_hidden_states = self.encoder(context_hidden_states.to(noise_embeds.dtype))
         length = context_hidden_states.shape[1] + noise_embeds.shape[1]
         if position_ids is None:
-            seen = past_key_values.get_seq_length() if past_key_values is not None else 0
+            seen = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(seen, seen + length, device=noise_embeds.device)[None]
         position_embeddings = self.rotary_emb(noise_embeds, position_ids[:, -length:])
         hidden_states = noise_embeds
         for decoder_layer in self.layers:
             hidden_states = decoder_layer(
                 hidden_states, context_hidden_states=context_hidden_states, position_embeddings=position_embeddings,
-                past_key_values=past_key_values, **kwargs)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=past_key_values)
+                **{cache_argument(): cache}, **kwargs)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), **{cache_argument(): cache})

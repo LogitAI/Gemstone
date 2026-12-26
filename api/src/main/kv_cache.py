@@ -5,6 +5,14 @@ and one turned into the other when a session changes sides.
 from typing import Optional
 
 
+def cache_argument() -> str:
+    """ What `generate` and the models call their KV cache: transformers 5.24.0 renamed it. """
+    import transformers
+    from packaging.version import Version
+
+    return "cache" if Version(transformers.__version__) >= Version("5.24.0") else "past_key_values"
+
+
 def _static_layers(cache) -> bool:
     from transformers.cache_utils import StaticLayer
 

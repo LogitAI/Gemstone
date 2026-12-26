@@ -11,6 +11,7 @@ import json
 import pytest
 
 from api.src.main import engine as engine_module
+from api.src.main.kv_cache import cache_argument
 from api.src.main.settings import SessionKVCache
 from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE
 
@@ -209,7 +210,7 @@ def test_the_context_cache_gives_what_one_pass_over_the_whole_context_gives(tiny
             if at:
                 cache.crop(-BLOCK)
             positions = torch.arange(at + accepted + BLOCK, device=drafter.device)[None]
-            step = drafter(block, context[:, at:at + accepted], position_ids=positions, past_key_values=cache).last_hidden_state
+            step = drafter(block, context[:, at:at + accepted], position_ids=positions, **{cache_argument(): cache}).last_hidden_state
             at += accepted
             whole = drafter(block, context[:, :at], position_ids=positions).last_hidden_state
             assert torch.allclose(step, whole, atol=1e-4, rtol=1e-4)
@@ -285,3 +286,8 @@ def test_a_drafter_for_another_target_is_refused(tiny, tmp_path, changes, messag
         (tmp_path / "config.json").write_text(json.dumps({**config, **changes}))
     with pytest.raises(ValueError, match=message):
         engine_module._load_assistant_model(folder, None, tiny.model, tiny.tokenizer, {})
+
+
+def test_no_kernels_are_taken_from_the_hub(tiny):
+    """ From 5.25 on transformers would look for replacement layers on the Hub, and run them, on every load. """
+    assert not tiny.model.use_kernels and not tiny._assistant_model.use_kernels
