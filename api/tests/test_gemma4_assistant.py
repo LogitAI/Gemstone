@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import engine as engine_module
 from api.src.main.settings import SessionKVCache
-from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE
+from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason
 from api.tests.test_dflash import PROMPTS, REQUESTS, run, save
 
 
@@ -81,13 +81,21 @@ def load(target, drafter, **kwargs):
 
 
 @pytest.fixture(scope="module")
+def gemma4():
+    """ Skips where torchnative cannot load Gemma 4 yet, by trying it; never on PyTorch. """
+    reason = capability_skip_reason("gemma4")
+    if reason:
+        pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
 def drafter_folder(tmp_path_factory):
     return make_drafter(tmp_path_factory.mktemp("drafter"))
 
 
 # The checkpoints on the Hub are the multimodal class; a target may also share no layers of its own.
 @pytest.fixture(scope="module", params=["text", "multimodal", "no shared layers"])
-def tiny(request, drafter_folder, tmp_path_factory):
+def tiny(gemma4, request, drafter_folder, tmp_path_factory):
     folder = make_target(tmp_path_factory.mktemp("target"), request.param == "multimodal",
                          0 if request.param == "no shared layers" else 2)
     return load(folder, drafter_folder)
@@ -203,7 +211,7 @@ def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter
     assert chosen.generation_config.num_assistant_tokens == 2
 
 
-def test_a_drafter_with_ordered_embeddings(tmp_path_factory, monkeypatch):
+def test_a_drafter_with_ordered_embeddings(gemma4, tmp_path_factory, monkeypatch):
     """ The drafters of E2B and E4B compute the logits of a few groups of tokens only. """
     engine = load(make_target(tmp_path_factory.mktemp("target")), make_drafter(tmp_path_factory.mktemp("drafter"), ordered=True))
     plain = run(engine, PROMPTS[0], monkeypatch, False, **REQUESTS["seeded"])
