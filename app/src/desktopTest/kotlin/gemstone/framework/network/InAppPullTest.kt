@@ -18,20 +18,40 @@ import kotlin.test.fail
  * notifies the result and reloads the device's model list.
  */
 class InAppPullTest {
-    private class FakeEngine(private val fails: Boolean = false) : InAppEngine {
+    private class FakeEngine(private val fails: Boolean = false, private val withHelper: Boolean = false) : InAppEngine {
         val pulled = mutableListOf<String>()
         private val stored = mutableListOf<ModelInfo>()
 
-        override suspend fun models(): List<ModelInfo> = stored.toList()
+        override suspend fun models(): List<ModelInfo> = stored.toList() + if (!withHelper) emptyList() else
+            listOf(ModelInfo("big", "Big", "", listOf(AssistantInfo(HELPER, 200, helperStored)), "auto"))
 
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
 
-        override suspend fun pull(modelId: String): Result<Unit> {
+        override suspend fun delete(modelId: String): Result<Unit> {
+            if (fails) return Result.failure(LookupError("model '$modelId' is not on this device"))
+            helperStored = false
+            return Result.success(Unit)
+        }
+
+        var helperStored = false
+        val status = mutableListOf<AssistantStatus?>()
+
+        override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> {
             pulled += modelId
+            if (modelId == HELPER) {
+                onProgress(50)
+                status += AIModelViewModel.assistantStatus
+                if (!fails) helperStored = true
+                return if (fails) Result.failure(LookupError("offline")) else Result.success(Unit)
+            }
             if (fails) return Result.failure(LookupError("model '$modelId' not found"))
             stored += ModelInfo(id = modelId, name = modelId, description = "pulled")
             return Result.success(Unit)
         }
+    }
+
+    private companion object {
+        const val HELPER = "someone/helper"
     }
 
     private class LookupError(message: String) : Exception(message)
@@ -81,5 +101,47 @@ class InAppPullTest {
         assertEquals("Model download failed", note.title)
         assertTrue("not found" in note.message, note.message)
         assertEquals(listOf("nobody/does-not-exist"), engine.pulled)
+    }
+
+    private fun withHelper(fails: Boolean = false): FakeEngine {
+        val engine = FakeEngine(fails, withHelper = true)
+        ChatTransports.active = InAppChatTransport(engine)
+        NotificationViewModel.clear()
+        AIModelViewModel.refreshAIModels()
+        waitFor("the button") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
+        return engine
+    }
+
+    @Test
+    fun aHelperModelIsDownloadedWithProgressAndRemovedOnlyAfterConfirming() {
+        val engine = withHelper()
+        val helper = AssistantInfo(HELPER, 200, false)
+
+        AIModelViewModel.downloadAssistant(helper)
+        waitFor("the finished download") { AIModelViewModel.assistantStatus is AssistantStatus.Downloaded }
+        assertEquals(listOf<AssistantStatus?>(AssistantStatus.Downloading(helper, 0.25f)), engine.status)
+        assertEquals("Model downloaded", NotificationViewModel.items.last().title)
+
+        AIModelViewModel.requestAssistantRemoval(helper)
+        AIModelViewModel.cancelAssistantRemoval()
+        AIModelViewModel.confirmAssistantRemoval()  // nothing is pending any more
+        assertTrue(engine.helperStored)
+        AIModelViewModel.requestAssistantRemoval(helper)
+        AIModelViewModel.confirmAssistantRemoval()
+        waitFor("the button again") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
+        assertEquals(null, AIModelViewModel.pendingAssistantRemoval)
+    }
+
+    @Test
+    fun aFailedHelperDownloadOrRemovalIsNotifiedAndTheButtonStays() {
+        withHelper(fails = true)
+        val helper = AssistantInfo(HELPER, 200, false)
+        AIModelViewModel.downloadAssistant(helper)
+        waitFor("the failure") { NotificationViewModel.items.any { it.title == "Model download failed" } }
+        waitFor("the button again") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
+
+        AIModelViewModel.requestAssistantRemoval(helper)
+        AIModelViewModel.confirmAssistantRemoval()
+        waitFor("the failed removal") { NotificationViewModel.items.any { it.title == "Model removal failed" } }
     }
 }

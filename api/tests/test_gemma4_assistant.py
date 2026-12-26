@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import engine as engine_module
 from api.src.main.settings import SessionKVCache
-from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason
+from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason, is_torchnative
 from api.tests.test_dflash import PROMPTS, REQUESTS, run, save
 
 
@@ -253,6 +253,47 @@ def test_the_vision_and_audio_towers_are_not_loaded(gemma4, tmp_path):
     # The estimate made before loading counts the same tensors.
     assert safetensors_stats(folder, TOWER_PREFIXES)[0] == sum(value.numel() for value in loaded.values())
     assert safetensors_stats(folder)[0] > safetensors_stats(folder, TOWER_PREFIXES)[0]
+
+
+def make_quantised_target(folder):
+    """ A target stored as `google/gemma-4-*-qat-mobile-transformers` are: packed integers and their scales. """
+    import torch
+    from transformers import AutoConfig, Gemma4ForConditionalGeneration
+    from transformers.integrations.gemma_quant import replace_with_quant_layers
+    from transformers.utils.quantization_config import GemmaQuantizationConfig
+
+    settings = dict(
+        num_bits=4, quantize_embeddings=True,
+        module_quant_configs={r"^lm_head$": {"num_bits": 8}, r"language_model\.embed_tokens$": {"num_bits": 8},
+                              r"language_model\.embed_tokens_per_layer$": {"num_bits": 2}},
+        modules_to_not_convert=["model.vision_tower", "model.audio_tower", "model.embed_audio", "model.embed_vision",
+                                "per_layer_model_projection"])
+    model = Gemma4ForConditionalGeneration(AutoConfig.from_pretrained(make_target(folder, multimodal=True)))
+    replace_with_quant_layers(model, GemmaQuantizationConfig(**settings), settings["modules_to_not_convert"])
+    torch.manual_seed(3)
+    for name, value in model.named_parameters():
+        if not value.is_floating_point():
+            kind = torch.iinfo(value.dtype)
+            value.data = torch.randint(kind.min, kind.max + 1, value.shape, dtype=value.dtype)
+        elif name.endswith(("weight_scale", "embedding_scale")):
+            value.data.fill_(0.05)
+    save(dict(model.state_dict()), {**model.config.to_dict(), "architectures": [type(model).__name__],
+                                    "quantization_config": dict(quant_method="gemma", **settings)}, folder)
+    return str(folder)
+
+
+def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafter_folder):
+    if is_torchnative():
+        pytest.skip("transformers' Gemma quantizer on torchnative is not checked yet (#307)")
+    engine = load(make_quantised_target(tmp_path), drafter_folder)
+    assert type(engine.model.get_input_embeddings()).__name__ == "QuantizedEmbedding"
+    drafted = []
+    engine._assistant_model.register_forward_hook(lambda *_: drafted.append(1))
+    replies = []
+    for draft in (False, True):
+        assert not drafted
+        replies.append("".join(engine([{"role": "user", "content": "w3 w14 w15"}], draft=draft, temperature=0, max_new_tokens=24)))
+    assert drafted and replies[0] and replies[0] == replies[1]
 
 
 def test_a_quantised_checkpoint_and_another_model_load_whole():

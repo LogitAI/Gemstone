@@ -1,17 +1,20 @@
 package gemstone.framework.network.http
 
 import gemstone.framework.network.ModelCatalog
+import gemstone.framework.network.PullProgress
 import gemstone.framework.network.ServerAddress
 import gemstone.framework.network.appHttpClient
 import gemstone.framework.network.authorize
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import io.ktor.utils.io.readLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 
 class ModelsApi(
@@ -32,26 +35,51 @@ class ModelsApi(
         Result.failure(e)
     }
 
-    /** Downloads a model via `POST /api/pull` (`stream: false`); returns failure instead of throwing. */
-    suspend fun pull(name: String): Result<Unit> = try {
-        val body = buildJsonObject {
-            put("name", name)
-            put("stream", false)
-        }.toString()
-        val response = httpClient.post(address().httpUrl("/api/pull")) {
-            authorize(apiKey())
-            contentType(ContentType.Application.Json)
-            setBody(body)
+    /**
+     * Downloads a model via `POST /api/pull`, giving [onProgress] the bytes so far; returns failure instead of
+     * throwing.
+     */
+    suspend fun pull(name: String, onProgress: (Long) -> Unit = {}): Result<Unit> = request {
+        httpClient.preparePost(address().httpUrl("/api/pull")) { json("name" to JsonPrimitive(name)) }.execute { response ->
+            check(response)
+            val progress = PullProgress()
+            val lines = response.bodyAsChannel()
+            var finished = false
+            while (true) {
+                val line = lines.readLine() ?: break
+                if (line.isBlank()) continue
+                onProgress(progress.accept(line))
+                finished = Json.parseToJsonElement(line).jsonObject["status"]?.jsonPrimitive?.content == "success"
+            }
+            if (!finished) throw IllegalStateException("The download ended early")
         }
-        if (response.status == HttpStatusCode.OK) {
-            Result.success(Unit)
-        } else {
-            val detail = runCatching {
-                Json.parseToJsonElement(response.bodyAsText()).jsonObject["error"]?.jsonPrimitive?.content
-            }.getOrNull() ?: response.status.toString()
-            Result.failure(Exception(detail))
-        }
+    }
+
+    /** Removes a model from the server's store via `DELETE /api/delete`; returns failure instead of throwing. */
+    suspend fun delete(name: String): Result<Unit> = request {
+        check(httpClient.delete(address().httpUrl("/api/delete")) { json("name" to JsonPrimitive(name)) })
+    }
+
+    private suspend fun request(block: suspend () -> Unit): Result<Unit> = try {
+        block()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    private fun HttpRequestBuilder.json(vararg fields: Pair<String, JsonPrimitive>) {
+        authorize(apiKey())
+        contentType(ContentType.Application.Json)
+        setBody(JsonObject(mapOf(*fields)).toString())
+    }
+
+    /** Throws the server's `error` text when [response] is not a success. */
+    private suspend fun check(response: HttpResponse) {
+        if (response.status == HttpStatusCode.OK) return
+        throw IllegalStateException(runCatching {
+            Json.parseToJsonElement(response.bodyAsText()).jsonObject["error"]?.jsonPrimitive?.content
+        }.getOrNull() ?: response.status.toString())
     }
 }

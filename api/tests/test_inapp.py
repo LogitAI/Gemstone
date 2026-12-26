@@ -90,3 +90,17 @@ def test_pull_of_an_unknown_model_raises_lookup_error(setup):
     store.download = download
     with pytest.raises(LookupError):
         inapp.pull("nobody/does-not-exist", registry=setup["registry"])
+
+
+def test_pull_steps_report_the_files_and_delete_removes_the_model(setup):
+    reg, store = setup["registry"], setup["store"]
+    store.files[SMOL] = [("config.json", 10), ("model.safetensors", 300)]
+
+    steps = list(inapp.pull_steps(SMOL, registry=reg))
+    assert steps[-1] == dict(status="pulling model.safetensors", digest="model.safetensors", total=300, completed=300)
+    assert SMOL in {m["hf_id"] for m in inapp.models(reg)}
+
+    inapp.delete(SMOL, registry=reg)
+    assert SMOL not in {m["hf_id"] for m in inapp.models(reg)}
+    with pytest.raises(LookupError):
+        inapp.delete(SMOL, registry=reg)

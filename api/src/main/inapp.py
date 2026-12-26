@@ -19,7 +19,7 @@ classes and leases as the server, and they never touch the network:
 """
 import os
 import threading
-from typing import Iterator, List, Optional, Union
+from typing import Dict, Iterator, List, Optional, Union
 
 from . import registry as registry_module
 from .models.config import ChatHistory
@@ -34,13 +34,14 @@ _configured: Optional[Registry] = None
 
 def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, None] = None,
               max_loaded: int = 1, threads: Optional[int] = None, device: Optional[str] = None,
-              quantization: Optional[str] = None, speculation: Optional[str] = None, engine_class=None) -> Registry:
+              quantization: Union[str, Dict[str, str], None] = None, speculation: Optional[str] = None, engine_class=None) -> Registry:
     """
     The registry `models()` and `chat()` use from now on (SPEC S3.1). `models_dir` is laid out like
     `HF_HOME` (repositories in `hub/`, derived models in `gemstone/aliases.json`); None keeps the
     default Hugging Face cache. `max_memory` is bytes or a size such as "3GB" (0 = no budget).
     `threads` sets torch's intra-op thread count. `device` and `quantization` are the engine options;
-    a model class's own options win. `speculation` is off (default), on or auto (SPEC S1.18). A malformed value raises ValueError naming the setting, and the
+    a model class's own options win. `quantization` is the format of every model, or `{Hugging Face id: format}`
+    for the models that need one; the others load as they are. `speculation` is off (default), on or auto (SPEC S1.18). A malformed value raises ValueError naming the setting, and the
     earlier configuration stays. The earlier registry's models are unloaded. `engine_class` replaces
     `engine.Engine` (tests).
     """
@@ -58,7 +59,6 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
 
     hub = os.path.join(models_dir, "hub") if models_dir is not None else None
     aliases = AliasStore(os.path.join(models_dir, "gemstone", "aliases.json")) if models_dir is not None else None
-    options = {"device": device, **({"quantization": quantization} if quantization else {})}
 
     store = HFStore(hub)
 
@@ -67,6 +67,8 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
         if engine is None:
             from .engine import Engine as engine
         cls = model_class_for(hf_id)
+        weight_format = quantization.get(hf_id) if isinstance(quantization, dict) else quantization
+        options = {"device": device, **({"quantization": weight_format} if weight_format else {})}
         return engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
                       cache_dir=hub,
                       **{**assistant_options(hf_id, store, speculation), **options, **cls.engine_options})
@@ -104,9 +106,17 @@ def _registry(registry):
 
 
 def models(registry=None) -> List[dict]:
-    """ The models stored on the device: `id`, `hf_id`, `model_name`, `model_description`. """
+    """
+    The models stored on the device: `id`, `hf_id`, `model_name`, `model_description`, and for a model that
+    others can draft for `assistants` and `speculation`, as `GET /api/models` gives them (SPEC S1.18).
+    """
     reg = _registry(registry)
-    return [m for m in reg.models() if reg.store.get(m["hf_id"]) is not None]
+    listed = [m for m in reg.models() if reg.store.get(m["hf_id"]) is not None]
+    for m in listed:
+        assistants = reg.assistants(m["hf_id"])
+        if assistants:
+            m.update(assistants=assistants, speculation=reg.speculation)
+    return listed
 
 
 def pull(model_id: str, registry=None) -> str:
@@ -118,7 +128,24 @@ def pull(model_id: str, registry=None) -> str:
     reg = _registry(registry)
     hf_id = reg.resolve(model_id)
     reg.store.download(hf_id)
+    reg.unload_targets_of(hf_id)
     return hf_id
+
+
+def pull_steps(model_id: str, registry=None) -> Iterator[dict]:
+    """ `pull`, yielding the progress events of `POST /api/pull`. Closing the iterator stops the download. """
+    reg = _registry(registry)
+    hf_id = reg.resolve(model_id)
+    yield from reg.store.download_iter(hf_id)
+    reg.unload_targets_of(hf_id)
+
+
+def delete(model_id: str, registry=None) -> None:
+    """ Remove `model_id` from the device, unloading it first. `LookupError` if it is not there. """
+    reg = _registry(registry)
+    hf_id = reg.resolve(model_id)
+    if not reg.delete(hf_id):
+        raise LookupError(f"model '{model_id}' is not on this device")
 
 
 def chat(model_id: str, history: List[dict], message: str, registry=None,

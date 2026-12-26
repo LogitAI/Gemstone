@@ -82,7 +82,7 @@ def index():
 def models():
     """
     List the models the registry knows (SPEC S1.2): {id: {model_name, model_description}}, and
-    `assistants` for a model that others can draft for (SPEC S1.18).
+    `assistants` and `speculation` for a model that others can draft for (SPEC S1.18).
     """
     registry = registry_module.registry
     listed = {}
@@ -90,7 +90,7 @@ def models():
         listed[m["id"]] = dict(model_name=m["model_name"], model_description=m["model_description"])
         assistants = registry.assistants(m["hf_id"])
         if assistants:
-            listed[m["id"]]["assistants"] = assistants
+            listed[m["id"]].update(assistants=assistants, speculation=registry.speculation)
     return listed
 
 

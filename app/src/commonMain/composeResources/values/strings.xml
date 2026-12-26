@@ -11,6 +11,15 @@
     <string name="sidebar_recent_chats_section_desc">Search Recent Chats</string>
     <string name="sidebar_search_placeholder">Search chats</string>
 
+    <!-- Assistant model of the selected model (faster replies) -->
+    <string name="assistant_download">Download helper model for faster replies (%1$s)</string>
+    <string name="assistant_downloading">Downloading helper model...</string>
+    <string name="assistant_downloading_percent">Downloading helper model... %1$d%</string>
+    <string name="assistant_downloaded">Helper model for faster replies is ready</string>
+    <string name="assistant_remove_desc">Remove the helper model</string>
+    <string name="assistant_remove_title">Remove the helper model?</string>
+    <string name="assistant_remove_text">This deletes %1$s where your models are stored. Replies still work without it.</string>
+
     <!-- Chatting -->
     <string name="chat_title_placeholder">New Chat</string>
     <string name="chat_new_chat_icon_desc">Start new chat</string>

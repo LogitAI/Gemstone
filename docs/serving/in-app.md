@@ -16,12 +16,12 @@ Python Multiplatform is not, because it waits for Python Multiplatform's publish
 
 - **Kotlin** (`app/src/commonMain/kotlin/gemstone/framework/network/ChatTransport.kt`). The chat
   screen, the model selection and the settings dialog use `ChatTransports.active`. An
-  `InAppChatTransport` wraps an `InAppEngine`, which has two calls: `models()` and
-  `chat(modelId, history, message)`, a `Flow<String>` of protocol frames. `ChatStreamDecoder` turns
+  `InAppChatTransport` wraps an `InAppEngine`: `models()`, `pull(modelId, onProgress)`,
+  `delete(modelId)` and `chat(modelId, history, message)`, a `Flow<String>` of protocol frames. `ChatStreamDecoder` turns
   the frames into the same chat events the server path produces, so the screens do not know which
   transport they are on.
 - **Python** (`api/src/main/inapp.py`). The functions an `InAppEngine` calls through Python
-  Multiplatform. They use the server's registry, model classes and leases, and never touch the network.
+  Multiplatform. They use the server's registry, model classes and leases; only `pull` and `pull_steps` use the network.
 
 ## The Python entry point
 
@@ -34,7 +34,8 @@ inapp.configure(
     max_loaded=1,                      # models resident at once
     threads=4,                         # torch's intra-op threads; None keeps torch's default
     device="cpu",                      # cpu, cuda, cuda:<n>, mps
-    quantization=None,                 # a weight format such as q8_0 (torchnative, S1.16)
+    quantization=None,                 # a weight format such as q8_0 (torchnative, S1.16), or {hf_id: format}
+    speculation="off",                 # auto: use a downloaded drafter where it is faster (S1.18)
 )
 
 for m in inapp.models():               # only models whose weights are in models_dir
@@ -51,7 +52,7 @@ for frame in inapp.chat("HuggingFaceTB/SmolLM2-135M-Instruct", history=[], messa
 - A malformed value raises `ValueError` naming the setting, and the earlier configuration stays.
   Calling `configure` again replaces the registry and unloads the models the earlier one had loaded.
 - `chat` loads with `local_files_only=True`: a model that is not in `models_dir` raises `LookupError`
-  and nothing is downloaded. Getting weights onto the device is the app's job (not designed yet).
+  and nothing is downloaded. `pull_steps` gets weights onto the device and `delete` removes them.
 - The lease on the model is released however the stream ends, including when the app stops reading
   and closes the generator; the model then stays resident for its keep-alive (5 minutes).
 - `history` is `[{"role": ..., "content": ...}]`, the same as the WebSocket protocol.

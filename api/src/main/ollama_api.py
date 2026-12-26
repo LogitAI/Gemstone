@@ -640,6 +640,7 @@ async def pull(request: Request):
     if body.get("stream", True) is False:
         try:
             await run_in_threadpool(store.download, hf_id)
+            await run_in_threadpool(_registry().unload_targets_of, hf_id)
         except UnsupportedModel as e:
             return _error(400, str(e))
         except LookupError as e:
@@ -652,6 +653,7 @@ async def pull(request: Request):
         yield {"status": "pulling manifest"}
         try:
             yield from _download_steps(store, hf_id)
+            _registry().unload_targets_of(hf_id)
         except (LookupError, UnsupportedModel) as e:
             yield {"error": str(e)}
             return

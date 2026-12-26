@@ -512,6 +512,39 @@ def test_hf_store_pulls_the_pattern_files_one_by_one_at_main(monkeypatch):
                           "total": 300, "completed": 300}
 
 
+def test_a_download_reports_its_bytes_stops_when_closed_and_passes_errors_on():
+    import threading
+    from api.src.main.registry import _with_progress
+
+    more, ended = threading.Semaphore(0), []
+
+    def download(bar_class):
+        try:
+            with bar_class(total=100, initial=20, disable=True) as bar:  # 20 bytes are there from an earlier try
+                for _ in range(8):
+                    assert more.acquire(timeout=10)
+                    bar.update(10)
+        finally:
+            ended.append(threading.current_thread())
+
+    more.release()
+    steps = _with_progress(download, interval=0.01)
+    assert next(steps) == 30
+    more.release()
+    assert next(steps) == 40
+    steps.close()
+    more.release()
+    for thread in [t for t in threading.enumerate() if t.name == "gemstone-download"]:
+        thread.join(10)
+    assert len(ended) == 1 and not more.acquire(blocking=False), "it stopped at the next bytes, not at the end"
+
+    def fails(bar_class):
+        raise LookupError("gone")
+
+    with pytest.raises(LookupError, match="gone"):
+        list(_with_progress(fails))
+
+
 def test_show_reports_parameters_and_details_of_a_hugging_face_model(make, client):
     s = make()
     info = s["store"].models[QWEN]

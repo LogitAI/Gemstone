@@ -95,8 +95,14 @@ interface InAppEngine {
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
 
-    /** Downloads [modelId] onto the device (`inapp.pull`), the one in-app call that uses the network. */
-    suspend fun pull(modelId: String): Result<Unit>
+    /**
+     * Downloads [modelId] onto the device (`inapp.pull_steps`), the one in-app call that uses the network.
+     * [onProgress] gets the bytes so far.
+     */
+    suspend fun pull(modelId: String, onProgress: (Long) -> Unit = {}): Result<Unit>
+
+    /** Removes [modelId] from the device (`inapp.delete`). */
+    suspend fun delete(modelId: String): Result<Unit>
 }
 
 
@@ -118,7 +124,10 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
     suspend fun models(): List<ModelInfo> = engine.models()
 
     /** Downloads [modelId] onto the device through the engine. */
-    suspend fun pull(modelId: String): Result<Unit> = engine.pull(modelId)
+    suspend fun pull(modelId: String, onProgress: (Long) -> Unit = {}): Result<Unit> = engine.pull(modelId, onProgress)
+
+    /** Removes [modelId] from the device through the engine. */
+    suspend fun delete(modelId: String): Result<Unit> = engine.delete(modelId)
 
     override suspend fun createSession(modelId: String): Result<String> {
         this.modelId = modelId

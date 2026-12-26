@@ -532,7 +532,7 @@ Implemented (M3 scope, #66; several resident models and derived models, #75),
 
   Any other name, or another tag on a Hugging Face id (`…:q4_K_M`), is unknown (404).
 - **Pull** (`POST /api/pull`) downloads the repository's safetensors weights, config, tokenizer and
-  chat template files into the cache, one file at a time (so progress is per file), each at the
+  chat template files into the cache, one file at a time, reporting the bytes so far twice a second, each at the
   revision `main`: huggingface_hub then writes `refs/main`, which an offline load of the default
   revision (`local_files_only=True`) resolves through. A model fetched on first use (a catalogue
   name over the WebSocket or the OpenAI API, or `acquire(fetch=True)`) takes the same path.
@@ -623,8 +623,7 @@ Implemented (M3 scope, #66; several resident models and derived models, #75),
   plus the other local models, for `GET /api/models` and `GET /v1/models` (S1.2).
 
 Not yet: memory accounting beyond weights and KV cache (activations, allocator overhead), GPU
-placement beyond `size_vram` (S1.17), pull progress per byte (it is per file; the Hub reports file
-sizes), GGUF.
+placement beyond `size_vram` (S1.17), GGUF.
 
 Tests: `api/tests/test_multi_resident.py` (fake engine and store: two models resident and
 serving, count and memory eviction in least-recently-used order, the engine-reported footprint,
@@ -742,7 +741,7 @@ generate, tool-call pass-through, option forwarding, stop, think, tags / show / 
 model switching and the no-unload-mid-generation rule, delete, pull with a mocked downloader, error
 format), and one test on the real engine (SmolLM2-135M, `test_chat_on_the_real_engine`);
 `api/tests/test_multi_resident.py`: copy, create (and what it refuses), derived models in the
-Ollama and OpenAI APIs, show, embed and the legacy embeddings, push 501, per-file pull progress.
+Ollama and OpenAI APIs, show, embed and the legacy embeddings, push 501, pull progress.
 
 ### S1.16 4-bit quantised weights: `partial` · G5
 
@@ -873,10 +872,13 @@ alone (stage A); drafting inside the batch is decided after measuring.
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
   for `Qwen/Qwen3-4B` `Qwen/Qwen3-0.6B`, then the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, which had fewer
   tokens accepted per pass in the measurement on #309, above all in Korean. For `google/gemma-4-E2B-it` and
-  `google/gemma-4-E4B-it` it is the drafter made for each. The drafters are not listed as models to chat with.
+  `google/gemma-4-E4B-it` it is the drafter made for each, also for their phone checkpoints
+  (`...-qat-mobile-transformers`), which have none of their own; how many tokens those accept is not measured. The drafters are not listed as models to chat with.
 - **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
   pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
-  `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts
+  `assistants` with `hf_id`, `kind`, `download_size` (bytes of all files a pull fetches) and `downloaded`, and its
+  `speculation`, the mode of the engine. When a drafter is pulled or deleted while the mode is not `off`, a resident
+  target of it is unloaded after its replies, and loads with or without it for the next request. A drafter that will be loaded counts
   in the target's memory estimate (S1.14), and in the `size` that `GET /api/ps` reports once it is loaded;
   `details.speculation` there is the mode when it is not `off`.
 - **A drafter does not choose the reply.** At each position the target's own sampler (S1.12) picks the
@@ -901,8 +903,7 @@ alone (stage A); drafting inside the batch is decided after measuring.
   are new in that turn. Its drafts can be worse there; the target still picks every token.
 - `Engine.memory_bytes` includes the drafter's weights.
 
-Not implemented yet: stopping in the middle of a reply that loses by drafting, a switch in the
-app's own settings screen, measurements on torchnative, and
+Not implemented yet: stopping in the middle of a reply that loses by drafting, measurements on torchnative, and
 measurements on a GPU.
 
 Measured once with the real checkpoints for `Qwen/Qwen3-4B` (#309, 2026-12-26; M1, PyTorch, CPU, bf16, seven
@@ -1051,6 +1052,16 @@ Code: `.../network/ModelCatalog.kt` (pure parsing), `.../network/http/ModelsApi.
 `.../ui/viewmodel/AIModelViewModel.kt`, `.../screen/chat/SideScreen.kt`. A chat after a model
 selection gets its reply: the chat view model collects the client's events from its first use, not
 from the first prompt sent without a session (#233).
+
+**Helper model (#307).** When the selected model has a drafter (S1.18) and the engine's `speculation` is `on` or
+`auto`, the sidebar shows one row for it: a button with the size of the download, then the progress of the download, then
+a line that it is ready, with a button to remove it. Removing asks first and names the model, because it can also be
+one to chat with. The sizes and names come from the model list. With the server's `speculation` `off`
+(its default) there is no row: the server would not use the drafter. The in-app engine is configured with `auto`
+(S3.1). A download goes on when another model is selected; it cannot be cancelled from the app.
+Code: `AssistantStatus` and `PullProgress` in `ModelCatalog.kt`, `AIModelViewModel`, `SideScreen.kt`. Tests:
+`AssistantStatusTest` (commonTest), `InAppPullTest`, `ModelsApiTest` (desktopTest).
+
 Test: `ModelCatalogTest` (commonTest); `ChatReplyListenerTest` (desktopTest: the events are
 collected before any prompt); the `native-desktop` CI job (select a model, send, reply saved).
 
@@ -1206,7 +1217,9 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
     registry's residency limits (S1.14).
   - `threads`: torch's intra-op thread count for the process. `None` leaves torch's default.
   - `device` (`cpu` by default, or `cuda`, `cuda:<index>`, `mps`) and `quantization` (a weight format,
-    S1.16): the engine options (S1.17). A model class's own options still win, as on the server.
+    S1.16, for every model, or `{Hugging Face id: format}` for the models that need one): the engine options
+    (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty, so every model loads as it is.
+  - `speculation` (S1.18): the app passes `auto`. A model class's own options still win, as on the server.
 
   A malformed value raises `ValueError` naming the setting, and nothing changes. A later `configure`
   replaces the earlier registry, and a model the earlier registry had loaded is unloaded.
@@ -1214,10 +1227,11 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   downloading a model inside the app, into an HF_HOME in the app's own files (2026-12-03, relayed). `inapp.pull(model_id)`
   resolves the name through the registry and downloads the repository into the configured store (`models_dir`'s
   `hub/`) with the same `HFStore.download` that `POST /api/pull` uses, so the server and the app share one path;
-  an unknown repository raises `LookupError`. `InAppEngine.pull(modelId): Result<Unit>` calls it, and
+  an unknown repository raises `LookupError`. `inapp.pull_steps(model_id)` does the same and yields the progress
+  events of `POST /api/pull`; `InAppEngine.pull(modelId, onProgress): Result<Unit>` calls it, and
   `AIModelViewModel.pullModel` on the in-app transport calls the engine instead of the server, notifies success
   or failure (S2.10) and reloads the device's model list, as the server path does. Pulling is the one in-app
-  call that uses the network; `models()` and `chat()` still never download. Tests: `api/tests/test_inapp.py`
+  call that uses the network; `models()` and `chat()` still never download. `inapp.delete(model_id)` removes a model. Tests: `api/tests/test_inapp.py`
   (a fake store, no network), `app/src/desktopTest/kotlin/gemstone/framework/network/InAppPullTest.kt`.
 - **Not yet:** an `InAppEngine` that runs `api/src/main/engine.py` through Python Multiplatform, the
   Python packages in the app, and model storage on the device. Means (owner, 2026-11-22: "배포된
