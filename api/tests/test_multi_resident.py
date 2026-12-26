@@ -512,6 +512,54 @@ def test_hf_store_pulls_the_pattern_files_one_by_one_at_main(monkeypatch):
                           "total": 300, "completed": 300}
 
 
+def test_a_download_reports_its_bytes_stops_when_closed_and_passes_errors_on():
+    import threading
+    from api.src.main.registry import _with_progress
+
+    more, ended = threading.Semaphore(0), []
+
+    def download(bar_class):
+        try:
+            with bar_class(total=100, initial=20, disable=True) as bar:  # 20 bytes are there from an earlier try
+                for _ in range(8):
+                    assert more.acquire(timeout=10)
+                    bar.update(10)
+        finally:
+            ended.append(threading.current_thread())
+
+    steps = _with_progress(download, interval=0.01)
+    for expected in (30, 40):
+        more.release()
+        seen = [next(step for step in steps if step >= expected)]
+        assert seen == [expected]
+    assert [next(steps), next(steps)] == [40, 40], "it reports while nothing arrives"
+    threading.Timer(0.1, more.release).start()
+    steps.close()
+    assert len(ended) == 1 and not more.acquire(blocking=False), "it stopped at the next bytes, not at the end"
+
+    def fails(bar_class):
+        raise LookupError("gone")
+
+    with pytest.raises(LookupError, match="gone"):
+        list(_with_progress(fails))
+
+
+def test_a_download_that_ignores_the_stop_is_aborted_unless_another_one_runs(monkeypatch):
+    """ Xet swallows what its progress report raises, and its one abort ends every download of the process. """
+    import threading
+    from api.src.main import registry
+
+    ends, aborted = {"one": threading.Event(), "two": threading.Event()}, []
+    monkeypatch.setattr(registry, "_abort_xet", lambda: (aborted.append(1), [e.set() for e in ends.values()]))
+    one, two = (registry._with_progress(lambda bar, end=end: end.wait(20), interval=0.01) for end in ends.values())
+    next(one), next(two)
+    threading.Timer(0.7, ends["one"].set).start()
+    one.close()
+    assert not aborted and not ends["two"].is_set()
+    two.close()
+    assert aborted == [1]
+
+
 def test_show_reports_parameters_and_details_of_a_hugging_face_model(make, client):
     s = make()
     info = s["store"].models[QWEN]
@@ -552,3 +600,13 @@ def test_engine_memory_estimate_counts_weights_and_the_kv_cache():
     assert memory_bytes(model, kv_cache_tokens=0) == 48
     # 10 tokens x 2 layers x (K and V) x 2 kv heads x head_dim 2 x 4 bytes
     assert memory_bytes(model, kv_cache_tokens=10) == 48 + 10 * 2 * 2 * 2 * 2 * 4
+
+
+def test_engine_memory_estimate_counts_torchnatives_quantised_weights():
+    quant = pytest.importorskip("torchnative.quant")
+    import torch
+    from api.src.main.engine import memory_bytes
+
+    model = torch.nn.Sequential(torch.nn.Embedding(8, 64), quant.QuantizedLinear.from_linear(torch.nn.Linear(64, 32), "q8_0"))
+    # q8_0 keeps 32 weights in 34 bytes. The embedding and the bias stay float32.
+    assert memory_bytes(model) == 8 * 64 * 4 + 64 * 32 // 32 * 34 + 32 * 4

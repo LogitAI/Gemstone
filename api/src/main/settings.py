@@ -3,9 +3,11 @@ from typing import Optional
 from uuid import uuid4
 import logging
 import os
+import re
 import threading
 import time
 
+from .kv_cache import cache_length, can_rewind, cache_memory_bytes, rewind
 from .models.config import time_prefix
 
 logger = logging.getLogger("gemstone.session")
@@ -34,6 +36,54 @@ def configure_logging() -> None:
         log.propagate = False
 
 
+_DEVICE = re.compile(r"cpu|mps|cuda(:\d+)?")
+
+
+def parse_device(value: Optional[str], setting: str = "GEMSTONE_DEVICE") -> str:
+    """ `value` as a device (`cpu` when empty); ValueError naming `setting` and the accepted devices. """
+    value = (value or "").strip().lower()
+    if not value:
+        return "cpu"
+    if not _DEVICE.fullmatch(value):
+        raise ValueError(f"{setting}={value!r} is not a device: use cpu, cuda, cuda:<index> or mps.")
+    return value
+
+
+def serving_device() -> str:
+    """
+    The device every engine the server loads runs on (GEMSTONE_DEVICE, SPEC S1.17): `cpu` (default),
+    `cuda`, `cuda:<index>` or `mps`. A malformed value raises ValueError naming the accepted ones.
+    """
+    return parse_device(os.environ.get("GEMSTONE_DEVICE"))
+
+
+def serving_quantization() -> Optional[str]:
+    """ The weight format every engine loads with (GEMSTONE_QUANTIZATION, SPEC S1.16), or None. """
+    value = os.environ.get("GEMSTONE_QUANTIZATION", "").strip().lower()
+    return value or None
+
+
+def speculation() -> str:
+    """ Whether models draft with their assistant model (GEMSTONE_SPECULATION, SPEC S1.18): off (default), on or auto. """
+    return parse_speculation(os.environ.get("GEMSTONE_SPECULATION"))
+
+
+def parse_speculation(value: Optional[str], setting: str = "GEMSTONE_SPECULATION") -> str:
+    value = (value or "").strip().lower() or "off"
+    if value not in ("off", "on", "auto"):
+        raise ValueError(f"{setting}={value!r} is not a mode: use off, on or auto.")
+    return value
+
+
+def engine_options(class_options: dict) -> dict:
+    """ The server settings as Engine keyword arguments, under a model class's own options (which win). """
+    options = {"device": serving_device()}
+    quantization = serving_quantization()
+    if quantization is not None:
+        options["quantization"] = quantization
+    return {**options, **class_options}
+
+
 def session_ttl() -> float:
     try:
         return max(0.0, float(os.environ.get("GEMSTONE_SESSION_TTL", DEFAULT_SESSION_TTL)))
@@ -52,18 +102,9 @@ def max_session_kv_memory() -> int:
         return DEFAULT_MAX_SESSION_KV_MEMORY
 
 
-def _cache_memory_bytes(cache) -> int:
-    total = 0
-    for layer in getattr(cache, "layers", ()) or ():
-        for tensor in (getattr(layer, "keys", None), getattr(layer, "values", None)):
-            if tensor is not None and hasattr(tensor, "numel") and hasattr(tensor, "element_size"):
-                total += int(tensor.numel() * tensor.element_size())
-    return total
-
-
 class SessionKVCache:
     """
-    One session's `DynamicCache` (`past_key_values`) and the token sequence it covers (SPEC S1.4, #211).
+    One session's KV cache (`past_key_values`, growing or preallocated) and the token sequence it covers (SPEC S1.4, #211).
     On the next turn, `prepare` crops the cache back to the longest common prefix with the new prompt
     tokens (leaving at least one suffix token to prefill).
     """
@@ -78,7 +119,7 @@ class SessionKVCache:
     def seq_length(self) -> int:
         if self.past_key_values is None:
             return 0
-        return int(self.past_key_values.get_seq_length())
+        return cache_length(self.past_key_values)
 
     def clear(self) -> None:
         self.hf_id = None
@@ -87,14 +128,14 @@ class SessionKVCache:
         self.memory_bytes = 0
 
     def store(self, hf_id: str, token_ids: list[int], past_key_values) -> None:
-        seq_len = past_key_values.get_seq_length() if past_key_values is not None else 0
+        seq_len = cache_length(past_key_values)
         if past_key_values is None or seq_len <= 0:
             self.clear()
             return
         self.hf_id = hf_id
         self.token_ids = list(token_ids[:seq_len])
         self.past_key_values = past_key_values
-        self.memory_bytes = _cache_memory_bytes(past_key_values)
+        self.memory_bytes = cache_memory_bytes(past_key_values)
 
     def prepare(self, hf_id: str, prompt_ids: list[int]):
         if self.past_key_values is None or self.hf_id != hf_id or not prompt_ids:
@@ -108,10 +149,13 @@ class SessionKVCache:
         if common <= 0:
             self.clear()
             return None
+        if not can_rewind(self.past_key_values, common):
+            self.clear()  # the whole prompt is read again
+            return None
         if self.seq_length() > common:
-            self.past_key_values.crop(-(self.seq_length() - common))
+            rewind(self.past_key_values, common)
             self.token_ids = self.token_ids[:common]
-            self.memory_bytes = _cache_memory_bytes(self.past_key_values)
+            self.memory_bytes = cache_memory_bytes(self.past_key_values)
         return self.past_key_values
 
 

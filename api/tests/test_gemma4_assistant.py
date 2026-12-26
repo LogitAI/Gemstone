@@ -1,0 +1,352 @@
+"""
+Gemma 4's own drafter (SPEC S1.18, #307): it may change how fast a reply comes, never the reply.
+
+The target and the drafter are tiny Gemma 4 models with random weights, made on the spot and loaded from disk
+the way real ones are, so nothing is downloaded. The sliding window is shorter than the replies. Random weights
+practically never draft the right token; `oracle` replaces the drafter's answer with the target's own tokens,
+some of them spoiled, so that blocks are accepted whole, in part and not at all.
+"""
+import json
+import threading
+
+import pytest
+
+from api.src.main import engine as engine_module
+from api.src.main.settings import SessionKVCache
+from api.tests.conftest import CHAT_TEMPLATE, TEST_DEVICE, capability_skip_reason
+from api.tests.test_dflash import PROMPTS, REQUESTS, run, save
+
+
+VOCABULARY, WINDOW, BLOCK = 96, 8, 5
+SHAPE = dict(vocab_size=VOCABULARY, head_dim=16, global_head_dim=16, num_attention_heads=4, num_key_value_heads=2,
+             sliding_window=WINDOW, max_position_embeddings=512, bos_token_id=None, eos_token_id=None, pad_token_id=0)
+LAYERS = ["sliding_attention", "full_attention"]
+
+
+def save_model(model, folder):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    words = {f"w{i}": i for i in range(VOCABULARY - 1)} | {"<unk>": VOCABULARY - 1}
+    tokenizer = Tokenizer(models.WordLevel(words, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>", pad_token="<unk>").save_pretrained(folder)
+    tied = {key for key in model.state_dict() if key == "lm_head.weight" and model.config.tie_word_embeddings}
+    save({key: value for key, value in model.state_dict().items() if key not in tied},
+         {**model.config.to_dict(), "architectures": [type(model).__name__]}, folder)
+    return str(folder)
+
+
+def make_target(folder, multimodal=False, shared=2):
+    import torch
+    from transformers import Gemma4Config, Gemma4ForCausalLM, Gemma4ForConditionalGeneration, Gemma4TextConfig
+
+    engine_module.repair_kv_sharing()
+    config = Gemma4TextConfig(
+        hidden_size=48, intermediate_size=64, num_hidden_layers=6, num_kv_shared_layers=shared, layer_types=LAYERS * 3,
+        hidden_size_per_layer_input=8, vocab_size_per_layer_input=VOCABULARY, initializer_range=0.5,
+        tie_word_embeddings=False, **SHAPE)
+    torch.manual_seed(1)
+    if multimodal:
+        config = Gemma4Config(
+            text_config=config, tie_word_embeddings=False,
+            vision_config=dict(hidden_size=32, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
+                               num_key_value_heads=2, head_dim=16, position_embedding_size=64),
+            audio_config=dict(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, output_proj_dims=32,
+                              subsampling_conv_channels=(8, 8)))
+        return save_model(Gemma4ForConditionalGeneration(config), folder)
+    return save_model(Gemma4ForCausalLM(config), folder)
+
+
+def make_drafter(folder, backbone=48, ordered=False):
+    import torch
+    from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM, Gemma4TextConfig
+
+    engine_module.repair_kv_sharing()
+    text = Gemma4TextConfig(
+        hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_kv_shared_layers=2, layer_types=LAYERS,
+        hidden_size_per_layer_input=0, vocab_size_per_layer_input=0, initializer_range=0.5, **SHAPE)
+    torch.manual_seed(2)
+    model = Gemma4AssistantForCausalLM(Gemma4AssistantConfig(
+        text_config=text, backbone_hidden_size=backbone, use_ordered_embeddings=ordered, num_centroids=8,
+        centroid_intermediate_top_k=2))
+    if ordered:
+        model.masked_embedding.token_ordering.copy_(torch.randperm(VOCABULARY))
+    save_model(model, folder)
+    (folder / "generation_config.json").write_text(json.dumps(
+        {"num_assistant_tokens": BLOCK, "num_assistant_tokens_schedule": "constant", "is_assistant": True}))
+    return str(folder)
+
+
+def load(target, drafter, **kwargs):
+    import torch
+
+    return engine_module.Engine(target, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE,
+                                local_files_only=True, assistant_model=drafter, **{"batching": False, **kwargs})
+
+
+@pytest.fixture(scope="module")
+def gemma4():
+    """ Skips where torchnative cannot load Gemma 4 yet, by trying it; never on PyTorch. """
+    reason = capability_skip_reason("gemma4")
+    if reason:
+        pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def drafter_folder(tmp_path_factory):
+    return make_drafter(tmp_path_factory.mktemp("drafter"))
+
+
+# The checkpoints on the Hub are the multimodal class; a target may also share no layers of its own.
+@pytest.fixture(scope="module", params=["text", "multimodal", "no shared layers"])
+def tiny(gemma4, request, drafter_folder, tmp_path_factory):
+    folder = make_target(tmp_path_factory.mktemp("target"), request.param == "multimodal",
+                         0 if request.param == "no shared layers" else 2)
+    return load(folder, drafter_folder)
+
+
+def oracle(engine, monkeypatch, whole, right):
+    """
+    Make the drafter propose the tokens of `whole`, all right (`right=None`) or wrong from the `right[i]`-th
+    token on in its i-th block. The network itself still runs.
+    """
+    import torch
+
+    forward, calls = engine._assistant_model.forward, []
+
+    def answering(**given):
+        out = forward(**given)
+        assert torch.isfinite(out.last_hidden_state).all()
+        at = int(given["position_ids"][0, 0])
+        drafted = sum(position == at for position in calls)
+        calls.append(at)
+        token = whole[at + 1 + drafted] if at + 1 + drafted < len(whole) else 0
+        if right is not None and drafted >= right[(len(set(calls)) - 1) % len(right)]:
+            token = (token + 1) % VOCABULARY
+        out.logits = torch.nn.functional.one_hot(torch.tensor([[token]]), VOCABULARY).float()
+        return out
+
+    monkeypatch.setattr(engine._assistant_model, "forward", answering)
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+@pytest.mark.parametrize("right", ["random weights", "always", "partly"])
+def test_gemma4s_drafter_does_not_change_the_reply(tiny, monkeypatch, kind, right):
+    request = REQUESTS[kind]
+    for prompt in PROMPTS:
+        plain = run(tiny, prompt, monkeypatch, False, **request)
+        assert len(plain[2]) == 40 and len(set(plain[2])) > 5
+        with monkeypatch.context() as patch:
+            if right != "random weights":
+                oracle(tiny, patch, plain[1] + plain[2], None if right == "always" else [2, 0, 5, 1, 3])
+            drafted = run(tiny, prompt, monkeypatch, True, **request)
+
+        assert drafted[:3] == plain[:3]
+        if right == "always":
+            # The prompt's pass gives one token, every later one the five drafted ones and its own.
+            assert drafted[3] == 1 + -(-39 // (BLOCK + 1))
+        elif right == "partly":
+            assert 1 + -(-39 // (BLOCK + 1)) < drafted[3] < plain[3]
+
+
+def test_the_drafter_reads_the_accepted_tokens_only(tiny, monkeypatch):
+    import torch
+
+    plain = run(tiny, PROMPTS[0], monkeypatch, False, temperature=0)
+    whole, read = plain[1] + plain[2], {}
+    oracle(tiny, monkeypatch, whole, [2, 0, 5, 1, 3])
+    answering = tiny._assistant_model.forward
+    monkeypatch.setattr(tiny._assistant_model, "forward", lambda **given: (
+        read.setdefault(int(given["position_ids"][0, 0]), given["shared_kv_states"]), answering(**given))[1])
+    run(tiny, PROMPTS[0], monkeypatch, True, temperature=0)
+
+    assert max(read) > len(plain[1]) + 3 * WINDOW
+    for position, states in read.items():
+        with torch.no_grad():
+            right = tiny.model(torch.tensor([whole[:position]]), use_cache=True, return_shared_kv_states=True).shared_kv_states
+        assert states["full_attention"][0].shape[2] == position
+        assert states["sliding_attention"][0].shape[2] >= min(position, WINDOW)
+        for kind in LAYERS:
+            for got, expected in zip(states[kind], right[kind]):
+                assert torch.allclose(got, expected[:, :, -got.shape[2]:], atol=1e-4), (position, kind)
+
+
+@pytest.mark.parametrize("draft", [False, True])
+def test_a_session_of_three_turns(tiny, monkeypatch, draft):
+    request, kv, prompt = REQUESTS["seeded"], SessionKVCache(), PROMPTS[0]
+    for turn in ("w5 w6", "w7", ""):
+        plain = run(tiny, prompt, monkeypatch, False, **request)
+        got = run(tiny, prompt, monkeypatch, draft, session_kv=kv, **request)
+        assert got[:3] == plain[:3]
+        assert kv.seq_length() == len(got[1]) + len(got[2]) - 1
+        prompt += f" {got[0]} {turn}"
+
+
+def test_a_session_reads_only_new_tokens_when_it_can(tiny, monkeypatch):
+    from api.src.main.kv_cache import can_rewind
+
+    kv, request = SessionKVCache(), REQUESTS["greedy"]
+    first = run(tiny, PROMPTS[0], monkeypatch, True, session_kv=kv, **request)
+    held = first[1] + first[2]
+    assert kv.prepare(tiny.model_id, held) is kv.past_key_values is not None  # nothing to take back
+    assert not can_rewind(kv.past_key_values, kv.seq_length() - 1)  # the window is full
+    assert kv.prepare(tiny.model_id, held[:-3]) is None and kv.seq_length() == 0
+
+
+def test_cancel_in_the_middle_of_a_reply(tiny, monkeypatch):
+    kv, cancel = SessionKVCache(), threading.Event()
+    ask = lambda **kwargs: tiny([{"role": "user", "content": PROMPTS[0]}], max_new_tokens=300, temperature=0, **kwargs)
+    whole = "".join(ask(draft=False))
+    pieces = []
+    for text in ask(draft=True, session_kv=kv, cancel=cancel):
+        pieces.append(text)
+        cancel.set()
+    part = "".join(pieces)
+    assert part and part != whole and whole.startswith(part)
+    # The model is free, its hooks are gone, and the session goes on.
+    assert not tiny.model._forward_hooks and not tiny._assistant_model._forward_pre_hooks
+    assert "".join(ask(draft=True, session_kv=kv)) == whole
+
+
+def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter_folder):
+    assert tiny._assistant_model.generation_config.num_assistant_tokens == BLOCK
+    assert tiny.context_length == 512
+    chosen = engine_module._load_assistant_model(drafter_folder, 2, tiny.model, tiny.tokenizer, dict(local_files_only=True))
+    assert chosen.generation_config.num_assistant_tokens == 2
+
+
+def test_a_drafter_with_ordered_embeddings(gemma4, tmp_path_factory, monkeypatch):
+    """ The drafters of E2B and E4B compute the logits of a few groups of tokens only. """
+    engine = load(make_target(tmp_path_factory.mktemp("target")), make_drafter(tmp_path_factory.mktemp("drafter"), ordered=True))
+    plain = run(engine, PROMPTS[0], monkeypatch, False, **REQUESTS["seeded"])
+    assert run(engine, PROMPTS[0], monkeypatch, True, **REQUESTS["seeded"])[:3] == plain[:3]
+
+
+def test_a_drafter_for_another_target_is_refused(tiny, drafter_folder, tmp_path):
+    from types import SimpleNamespace
+    from transformers import Qwen3Config
+
+    with pytest.raises(ValueError, match="hidden size 64, not 48"):
+        engine_module._load_assistant_model(make_drafter(tmp_path, backbone=64), None, tiny.model, tiny.tokenizer, {})
+    with pytest.raises(ValueError, match="made for a Gemma 4 model, not for qwen3"):
+        engine_module._load_assistant_model(drafter_folder, None, SimpleNamespace(config=Qwen3Config()), tiny.tokenizer, {})
+
+
+def test_the_vision_and_audio_towers_are_not_loaded(gemma4, tmp_path):
+    import torch
+    from safetensors.torch import load_file
+    from api.src.main.registry import safetensors_stats
+    from api.src.main.models.gemma4_assistant import TOWER_PREFIXES
+
+    folder = make_target(tmp_path, multimodal=True)
+    tensors = load_file(f"{folder}/model.safetensors")
+    towers = {key: value for key, value in tensors.items() if key.startswith(TOWER_PREFIXES)}
+    assert {key.split(".")[1] for key in towers} == {"vision_tower", "audio_tower", "embed_vision", "embed_audio"}
+
+    engine = load(folder, None)
+    loaded = engine.model.state_dict()
+    assert {key.replace("model.language_model.", "model.") for key in tensors.keys() - towers.keys()} == set(loaded)
+    for key, value in tensors.items():
+        if key not in towers:
+            assert torch.equal(loaded[key.replace("model.language_model.", "model.")], value), key
+    # The estimate made before loading counts the same tensors.
+    assert safetensors_stats(folder, TOWER_PREFIXES)[0] == sum(value.numel() for value in loaded.values())
+    assert safetensors_stats(folder)[0] > safetensors_stats(folder, TOWER_PREFIXES)[0]
+
+
+def make_quantised_target(folder):
+    """ A target stored as `google/gemma-4-*-qat-mobile-transformers` are: packed integers and their scales. """
+    import torch
+    from transformers import AutoConfig, Gemma4ForConditionalGeneration
+    from transformers.integrations.gemma_quant import replace_with_quant_layers
+    from transformers.utils.quantization_config import GemmaQuantizationConfig
+
+    settings = dict(
+        num_bits=4, quantize_embeddings=True,
+        module_quant_configs={r"^lm_head$": {"num_bits": 8}, r"language_model\.embed_tokens$": {"num_bits": 8},
+                              r"language_model\.embed_tokens_per_layer$": {"num_bits": 2}},
+        modules_to_not_convert=["model.vision_tower", "model.audio_tower", "model.embed_audio", "model.embed_vision",
+                                "per_layer_model_projection"])
+    model = Gemma4ForConditionalGeneration(AutoConfig.from_pretrained(make_target(folder, multimodal=True)))
+    replace_with_quant_layers(model, GemmaQuantizationConfig(**settings), settings["modules_to_not_convert"])
+    torch.manual_seed(3)
+    for name, value in model.named_parameters():
+        if not value.is_floating_point():
+            kind = torch.iinfo(value.dtype)
+            value.data = torch.randint(kind.min, kind.max + 1, value.shape, dtype=value.dtype)
+        elif name.endswith(("weight_scale", "embedding_scale")):
+            value.data.fill_(0.05)
+    save(dict(model.state_dict()), {**model.config.to_dict(), "architectures": [type(model).__name__],
+                                    "quantization_config": dict(quant_method="gemma", **settings)}, folder)
+    return str(folder)
+
+
+def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafter_folder):
+    reason = capability_skip_reason("gemma_quantizer")
+    if reason:
+        pytest.skip(reason)
+    engine = load(make_quantised_target(tmp_path), drafter_folder)
+    assert hasattr(engine.model.get_input_embeddings(), "embedding_quantized")
+    drafted = []
+    engine._assistant_model.register_forward_hook(lambda *_: drafted.append(1))
+    replies = []
+    for draft in (False, True):
+        assert not drafted
+        replies.append("".join(engine([{"role": "user", "content": "w3 w14 w15"}], draft=draft, temperature=0, max_new_tokens=24)))
+    assert drafted and replies[0] and replies[0] == replies[1]
+
+
+def test_a_quantised_target_loads_without_its_towers_and_answers_the_same(gemma4, tmp_path):
+    import torch
+    from transformers import Gemma4ForConditionalGeneration
+
+    reason = capability_skip_reason("gemma_quantizer")
+    if reason:
+        pytest.skip(reason)
+    folder = make_quantised_target(tmp_path)
+    model = engine_module.Engine(folder, batching=False).model
+    names = [name for name, _ in model.named_modules()]
+    assert not [name for name in names if "tower" in name or "embed_vision" in name or "embed_audio" in name]
+    whole = Gemma4ForConditionalGeneration.from_pretrained(folder).eval()
+    ids = torch.tensor([[3, 14, 15, 9, 26]])
+    with torch.no_grad():
+        assert torch.equal(model(input_ids=ids).logits, whole(input_ids=ids).logits)
+    bits = lambda m, part: {n.split(part)[-1]: (type(x).__name__, x.num_bits) for n, x in m.named_modules() if hasattr(x, "num_bits")}
+    assert bits(model, "model.") == bits(whole, "language_model.")
+
+
+def test_the_settings_of_a_quantised_checkpoint_go_by_the_names_of_the_language_model():
+    settings = {"quant_method": "gemma", "num_bits": 4, "modules_to_not_convert": ["model.vision_tower", "model.language_model.norm"],
+                "module_quant_configs": {r"language_model\.embed_tokens$": {"num_bits": 2},
+                                         r"^model\.language_model\.layers\.\d+\.mlp\.": {"num_bits": 8}, "^lm_head$": {"num_bits": 2}}}
+    whole = {"model_type": "gemma4", "text_config": {"model_type": "gemma4_text"}}
+    config = engine_module.text_only({**whole, "quantization_config": settings})["config"]
+    assert config.quantization_config == {
+        **settings, "modules_to_not_convert": ["model.vision_tower", "model.norm"],
+        "module_quant_configs": {r"model\.embed_tokens$": {"num_bits": 2}, r"^model\.layers\.\d+\.mlp\.": {"num_bits": 8},
+                                 "^lm_head$": {"num_bits": 2}}}
+
+
+def test_a_checkpoint_quantised_another_way_and_another_model_load_whole():
+    whole = {"model_type": "gemma4", "text_config": {"model_type": "gemma4_text"}}
+    assert set(engine_module.text_only(whole)) == {"config", "key_mapping"}
+    assert engine_module.text_only({**whole, "quantization_config": {"quant_method": "awq"}}) == {}
+    assert engine_module.text_only({"model_type": "gemma4_text"}) == engine_module.text_only({"model_type": "qwen3"}) == {}
+
+
+def test_a_quantised_target_runs_from_its_integers_on_torchnative(gemma4, tmp_path):
+    hf = pytest.importorskip("torchnative.quant.hf")
+    if not hasattr(hf, "GemmaQuantizedLinear") or capability_skip_reason("gemma_quantizer"):
+        pytest.skip("this torchnative does not read Gemma's packed weights (torchnative#596)")
+    model = engine_module.Engine(make_quantised_target(tmp_path), batching=False).model
+    # the layers whose width is a whole number of blocks
+    assert "GemmaQuantizedLinear" in {type(module).__name__ for module in model.modules()}
+
+
+def test_the_registry_serves_gemma4_and_not_its_drafter():
+    from api.src.main.registry import is_causal_lm
+
+    assert is_causal_lm({"architectures": ["Gemma4ForConditionalGeneration"], "model_type": "gemma4"})
+    assert not is_causal_lm({"architectures": ["Gemma4AssistantForCausalLM"], "model_type": "gemma4_assistant"})
+    assert not is_causal_lm({"architectures": ["Qwen3VLForConditionalGeneration"], "model_type": "qwen3_vl"})

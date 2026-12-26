@@ -107,6 +107,9 @@ def test_registry_models_hides_other_repos_but_keeps_catalogue_and_aliases(hub):
     ids = [m["id"] for m in reg.models()]
     assert "someone/lm" in ids and "mine:latest" in ids and "qwen3" in ids and "default" in ids
     assert "google/bert" not in ids and "bert-copy:latest" not in ids
+    downloaded = {m["id"]: m.get("downloaded") for m in reg.models()}
+    assert downloaded["someone/lm"] is True and downloaded["qwen3"] is False
+    assert downloaded["mine:latest"] is None, "a derived model has no weights of its own"
 
 
 def test_api_models_and_tags_hide_other_repos(hub, monkeypatch):
@@ -124,7 +127,7 @@ def test_listing_does_not_reread_safetensors_headers_per_call(hub, monkeypatch):
     cached(hub, "someone/lm", CAUSAL[0])
     calls = []
     real = registry_module.safetensors_stats
-    monkeypatch.setattr(registry_module, "safetensors_stats", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(registry_module, "safetensors_stats", lambda path, *more: calls.append(path) or real(path, *more))
     store = HFStore()
     store.list(), store.list(), store.list()
     assert len(calls) == 1

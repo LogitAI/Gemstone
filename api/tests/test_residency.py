@@ -202,9 +202,9 @@ def test_websocket_switch_waits_for_an_openai_generation(setup):
 def test_api_models_lists_the_registry_models_in_the_app_shape(setup):
     body = setup["client"].get("/api/models").json()
     assert {"qwen3", "default"} <= set(body)
-    assert body["qwen3"] == {"model_name": "Qwen 3", "model_description": "Qwen 3 0.6B"}
+    assert body["qwen3"] == {"model_name": "Qwen 3", "model_description": "Qwen 3 0.6B", "downloaded": True}
     assert SMOL in body  # a pulled Hugging Face model can be used too
-    assert all(set(v) == {"model_name", "model_description"} for v in body.values())
+    assert all(set(v) == {"model_name", "model_description", "downloaded"} for v in body.values())
     assert set(body) == {m["id"] for m in registry_module.registry.models()}
 
 

@@ -99,6 +99,14 @@ class FakeStore:
         for _ in self.download_iter(hf_id):
             pass
 
+    def pull_plan(self, hf_id):
+        if hf_id == "nobody/does-not-exist":
+            raise LookupError(f"model '{hf_id}' not found on the Hugging Face Hub")
+        if hf_id == "nobody/offline":
+            raise ConnectionError("no network")
+        size = sum(size for _, size in self.files.get(hf_id, []))
+        return dict(model=hf_id, size=size, download_size=size, free_space=1000, downloaded=hf_id in self.models)
+
 
 DEFAULT_CHUNKS = ["Hello", " there", "!"]
 
@@ -203,13 +211,31 @@ def test_chat_passes_tool_calls_through_without_running_them(setup, monkeypatch)
     assert ran == []  # Gemstone does not execute the tool
 
 
-def test_chat_think_false_hides_reasoning_and_unset_keeps_it_raw(setup):
+def test_chat_think_false_hides_reasoning(setup):
     setup["script"]["chunks"] = ["<think>", "hmm", "</think>", "\n\nYes."]
     msg = [{"role": "user", "content": "Q"}]
     hidden = setup["client"].post("/api/chat", json={"model": "qwen3", "messages": msg, "stream": False, "think": False}).json()
     assert hidden["message"] == {"role": "assistant", "content": "Yes."}
-    raw = setup["client"].post("/api/chat", json={"model": "qwen3", "messages": msg, "stream": False}).json()
-    assert raw["message"]["content"] == "<think>hmm</think>\n\nYes."
+
+
+def test_think_unset_returns_the_block_as_thinking_not_content(setup):
+    # #270: with think unset the template's default applies, and a <think> block the model wrote
+    # goes to thinking, as Ollama does; content never carries the tags.
+    setup["script"]["chunks"] = ["<think>", "a", "</think>", "b"]
+    client = setup["client"]
+    chat = {"model": "qwen3", "messages": [{"role": "user", "content": "Q"}]}
+    single = client.post("/api/chat", json={**chat, "stream": False}).json()
+    assert single["message"]["thinking"] == "a" and single["message"]["content"] == "b"
+    lines = ndjson(client.post("/api/chat", json=chat))
+    assert "".join(l["message"].get("thinking", "") for l in lines) == "a"
+    assert "".join(l["message"]["content"] for l in lines) == "b"
+    gen = {"model": "qwen3", "prompt": "Q"}
+    single = client.post("/api/generate", json={**gen, "stream": False}).json()
+    assert single["thinking"] == "a" and single["response"] == "b"
+    lines = ndjson(client.post("/api/generate", json=gen))
+    assert "".join(l.get("thinking", "") for l in lines) == "a"
+    assert "".join(l["response"] for l in lines) == "b"
+    assert all("enable_thinking" not in str(c.get("chat_template_kwargs")) for c in setup["engines"][QWEN].calls)
 
 
 def test_chat_forwards_options_to_the_engine(setup):
@@ -401,6 +427,18 @@ def test_delete_removes_the_model_and_unloads_it(setup):
     assert c.get("/api/ps").json()["models"] == []
     r = c.request("DELETE", "/api/delete", json={"model": "qwen3"})
     assert r.status_code == 404 and set(r.json()) == {"error"}
+
+
+def test_get_pull_tells_the_size_and_the_room_and_downloads_nothing(setup):
+    c, store = setup["client"], setup["store"]
+    store.files["someone/new-model"] = [("config.json", 10), ("model.safetensors", 300)]
+    assert c.get("/api/pull", params={"model": "someone/new-model:latest"}).json() == {
+        "model": "someone/new-model", "size": 310, "download_size": 310, "free_space": 1000, "downloaded": False}
+    assert store.downloads == []
+    for name, status, text in [("nobody/does-not-exist", 404, "not found"), ("llama3.2", 404, "not found"),
+                               ("", 404, "required"), ("nobody/offline", 503, "offline")]:
+        r = c.get("/api/pull", params={"model": name})
+        assert r.status_code == status and text in r.json()["error"], (name, r.text)
 
 
 def test_pull_streams_status_and_downloads(setup):

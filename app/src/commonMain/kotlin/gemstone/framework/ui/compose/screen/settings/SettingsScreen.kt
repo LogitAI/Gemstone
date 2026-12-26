@@ -20,6 +20,7 @@ import gemstone.framework.network.ServerAddress
 import gemstone.framework.network.http.serverSettings
 import gemstone.framework.ui.compose.theme.AppColorSet.Companion.ColorSet
 import gemstone.framework.ui.compose.theme.ThemeMode
+import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatViewModel
 import gemstone.framework.ui.viewmodel.NotificationViewModel
 import gemstone.framework.ui.viewmodel.SettingsViewModel
@@ -126,6 +127,46 @@ fun DeleteChatsDialog() {
         },
         dismissButton = {
             TextButton(onClick = { ChatViewModel.cancelDeletion() }) { Text(stringResource(Res.string.settings_cancel)) }
+        }
+    )
+}
+
+
+/** Confirms removing a downloaded assistant model (SPEC S2.5). It names the model, which can also be one to chat with. */
+@Composable
+fun RemoveAssistantDialog() {
+    val assistant = AIModelViewModel.pendingAssistantRemoval ?: return
+    RemovalDialog(
+        stringResource(Res.string.assistant_remove_title), stringResource(Res.string.assistant_remove_text, assistant.id),
+        onConfirm = { AIModelViewModel.confirmAssistantRemoval() }, onCancel = { AIModelViewModel.cancelAssistantRemoval() }
+    )
+}
+
+
+/** Confirms removing a downloaded chat model (SPEC S2.5). */
+@Composable
+fun RemoveModelDialog() {
+    val model = AIModelViewModel.pendingModelRemoval ?: return
+    RemovalDialog(
+        stringResource(Res.string.model_remove_title), stringResource(Res.string.model_remove_text, model.name),
+        onConfirm = { AIModelViewModel.confirmModelRemoval() }, onCancel = { AIModelViewModel.cancelModelRemoval() }
+    )
+}
+
+
+@Composable
+private fun RemovalDialog(title: String, text: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(Res.string.chat_delete_confirm), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text(stringResource(Res.string.settings_cancel)) }
         }
     )
 }

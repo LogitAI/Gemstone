@@ -14,12 +14,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import gemstone.framework.ui.compose.navigation.SwipeBackNavHost
 import gemstone.framework.ui.compose.screen.settings.DeleteChatsDialog
+import gemstone.framework.ui.compose.screen.settings.RemoveAssistantDialog
+import gemstone.framework.ui.compose.screen.settings.RemoveModelDialog
 import gemstone.framework.ui.compose.screen.settings.NotificationsDialog
 import gemstone.framework.ui.compose.screen.settings.SettingsDialog
 import gemstone.framework.ui.compose.theme.Dimen
@@ -72,7 +73,8 @@ fun MainScreen() {
                 }
                 navController.addOnDestinationChangedListener(listener)
             }
-            NavHost(
+            // The owner's edge swipe returns from the chat to the sidebar (SPEC S2.4, #263)
+            SwipeBackNavHost(
                 navController = navController,
                 startDestination = Main,
                 enterTransition = {
@@ -144,6 +146,8 @@ fun MainScreen() {
         }
 
         SettingsDialog()  // opened from the sidebar's user button, in either layout (S2.7)
+        RemoveAssistantDialog()  // confirms removing a helper model (S2.5)
+        RemoveModelDialog()  // and a chat model
         DeleteChatsDialog()  // confirms deleting one chat or all of them (S2.6)
         NotificationsDialog()  // opened from the sidebar's bell button (S2.10)
     }

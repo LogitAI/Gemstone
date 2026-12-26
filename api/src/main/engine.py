@@ -5,7 +5,7 @@ It uses only the public `torch` / `transformers` API, so it runs on whatever `im
 resolves to: upstream PyTorch, or torchnative, which replaces `import torch` on device.
 
 Concurrent requests are served by continuous batching (S1.12) on a paged KV cache (S1.13):
-transformers' `ContinuousBatchingManager` with the `paged|sdpa` (default) or `paged|eager`
+transformers' `ContinuousBatchingManager` with `sdpa` (default; formerly `paged|sdpa`) or `paged|eager`
 attention, both plain torch ops. Sampling is done per request by Gemstone's own logits
 processors (`_SAMPLERS` below), so temperature / top-k / top-p / min-p / seed are per request and a
 seeded sample does not depend on which other requests share the batch.
@@ -14,16 +14,20 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 `model.generate` at a time, with no batched request running. See `Engine.__call__`.
 """
 from contextlib import contextmanager, nullcontext
-from typing import Any, Dict, Generator, List, Optional, Union
+from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 import itertools
 import logging
 import os
 import queue
 import random
 import threading
+import time
+
+from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, takes_static_cache
+from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
 
 DEFAULT_QUEUE_TIMEOUT = 300  # seconds a request may wait for the model before it is refused as busy
 
@@ -47,15 +51,72 @@ def queue_timeout_default() -> float:
         raise ValueError(f"GEMSTONE_QUEUE_TIMEOUT: {e}") from e
 
 # Attention implementations of the batched path. Both are plain torch ops (gather + SDPA, or
-# gather + matmul/softmax), so they are the ones torchnative can run.
+# gather + matmul/softmax), so they are the ones torchnative can run. From transformers 5.19 the
+# manager runs SDPA paged under the plain `sdpa` name; `paged|sdpa` is deprecated (a FutureWarning
+# in 5.23, removed after it). `paged|eager` keeps its prefix.
 PAGED_ATTENTION = {
-    "sdpa_paged": "paged|sdpa",
+    "sdpa_paged": "sdpa",
     "eager_paged": "paged|eager",
 }
 
 # Logits-processor kwargs of a greedy request: neutral values for every sampler, and a negative
 # seed, which makes the final draw keep the scores so the manager's argmax picks the top token.
 _GREEDY = dict(temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, seed=-1)
+
+# The value of each sampler argument at which its filter is an identity. A filter whose argument
+# is neutral for every row it would process is skipped, on both paths (#74): on torchnative each
+# one costs a sort, a softmax or a cumulative sum over the whole vocabulary per decode step.
+# `api/tests/test_sampler_rng.py` checks each predicate against the filter it stands for.
+_NEUTRAL = {
+    "temperature": lambda value: value == 1.0,
+    "top_k": lambda k: k <= 0,
+    "top_p": lambda p: p >= 1.0,
+    "min_p": lambda p: p <= 0.0,
+    "seed": lambda seed: seed < 0,
+}
+
+
+class _LockedTokenizer:
+    """
+    Thread-safe proxy for a Hugging Face tokenizer.
+    Acquires `lock` only around individual tokenizer method calls (`__call__`, `encode`, `decode`,
+    `apply_chat_template`, `batch_decode`, `convert_tokens_to_ids`, `convert_ids_to_tokens`),
+    and delegates attribute reads directly to the underlying tokenizer via `__getattr__`.
+    """
+    def __init__(self, tokenizer: Any, lock: threading.Lock):
+        object.__setattr__(self, "_tokenizer", tokenizer)
+        object.__setattr__(self, "_lock", lock)
+
+    def __call__(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer(*args, **kwargs)
+
+    def encode(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.encode(*args, **kwargs)
+
+    def decode(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.decode(*args, **kwargs)
+
+    def apply_chat_template(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.apply_chat_template(*args, **kwargs)
+
+    def batch_decode(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.batch_decode(*args, **kwargs)
+
+    def convert_tokens_to_ids(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.convert_tokens_to_ids(*args, **kwargs)
+
+    def convert_ids_to_tokens(self, *args, **kwargs):
+        with self._lock:
+            return self._tokenizer.convert_ids_to_tokens(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tokenizer, name)
 
 
 class Engine:
@@ -66,6 +127,9 @@ class Engine:
     requests that instead run alone. A generation stops when its `cancel` event is set or its
     stream is closed (#35); in a batch only that request is removed.
     """
+
+    speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
+    _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
 
     def __init__(
         self,
@@ -86,6 +150,10 @@ class Engine:
         max_batch_tokens: int = 256,
         max_batch_requests: int = 16,
         queue_timeout: Optional[float] = None,
+        assistant_model: Optional[str] = None,
+        num_assistant_tokens: Optional[int] = None,
+        speculation: str = "off",
+        compiled: bool = True,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -96,21 +164,50 @@ class Engine:
         `queue_timeout` (seconds, default `GEMSTONE_QUEUE_TIMEOUT` or 300; 0 or negative: no limit) is
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
+        `assistant_model` is a smaller model with the same vocabulary, or a drafter made for this model: a
+        DFlash one or Gemma 4's own. It proposes blocks of `num_assistant_tokens` tokens (default: 4, or what the
+        drafter was made for) for the requests that ask for it (`draft=True`, SPEC S1.18).
+        `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
+        request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
+        `compiled=False` keeps torchnative from compiling the model for the exclusive path in the background.
         """
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        if speculation not in SPECULATION:
+            raise ValueError(f"speculation must be one of {', '.join(SPECULATION)}, got {speculation!r}.")
+        phases = _PhaseTimer()
+        from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedConfig
 
+        check_device(device)
+        phases.mark("import")
         hub_kwargs = dict(revision=revision, cache_dir=cache_dir, local_files_only=local_files_only)
-        model_kwargs = dict(hub_kwargs)
+        model_kwargs = dict(hub_kwargs, **NO_HUB_CODE)
         if dtype is not None:
             model_kwargs["dtype"] = dtype
         if quantization is not None:
             model_kwargs["quantization_config"] = _quantization_config(quantization)
 
         self.model_id = model_id
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, **hub_kwargs)
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs).to(device).eval()
+        raw_tokenizer = AutoTokenizer.from_pretrained(model_id, **hub_kwargs)
+        phases.mark("tokenizer")
+        self._tokenizer_lock = threading.Lock()
+        self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
+        repair_kv_sharing()
+        _use_torchnative_quantizers()
+        model_kwargs.update(text_only(PreTrainedConfig.get_config_dict(model_id, **hub_kwargs)[0]))
+        model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+        phases.mark("weights")
+        self.model = model.to(device).eval()
+        phases.mark(f"to {device}")
+        self.device = device
+        self._assistant_model = None
+        if assistant_model is not None:
+            self._assistant_model = _load_assistant_model(assistant_model, num_assistant_tokens, self.model, raw_tokenizer, hub_kwargs)
+            phases.mark("drafter")
+        if self._assistant_model is not None:
+            self.speculation = speculation
+        self._speeds = _DraftSpeeds()
+        self.quantization = quantization
         self.chat_template = chat_template
-        self.context_length = context_length or getattr(self.model.config, "max_position_embeddings", None)
+        self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
@@ -135,10 +232,20 @@ class Engine:
                 self.batching_unavailable = str(e)
                 logger.warning("Continuous batching is off for %s: %s", model_id, e)
 
+        phases.mark("batching")
+        if compiled and str(device) == "cpu":
+            self._compiled = _compile_in_background(self.model)
+
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
             self._batcher.queue_timeout = self._wait()
         self.memory_bytes = memory_bytes(self.model, kv_cache_tokens if self._batcher is not None else 0)
+        if self._assistant_model is not None:
+            self.memory_bytes += memory_bytes(self._assistant_model)
+        first = next(self.model.parameters(), None)
+        logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
+                    first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
+                    quantization or "none", "on" if self._batcher is not None else "off", phases)
 
     @property
     def batching(self) -> bool:
@@ -146,7 +253,13 @@ class Engine:
         return self._batcher is not None
 
     def close(self):
-        """ Stop the batching loop and release its KV cache. The engine keeps serving on the exclusive path. """
+        """
+        Stop the batching loop and release its KV cache, and let go of the compiled model. The engine keeps
+        serving on the exclusive path.
+        """
+        if self._compiled is not None:
+            fast, self._compiled = self._compiled, None
+            fast.torchnative_compile["background"].stop()
         if self._batcher is not None:
             batcher, self._batcher = self._batcher, None
             batcher.close()
@@ -201,6 +314,7 @@ class Engine:
         cancel: Optional[threading.Event] = None,
         chat_template_kwargs: Optional[Dict[str, Any]] = None,
         session_kv: Optional[Any] = None,
+        draft: Optional[bool] = None,
         **kwargs
     ) -> Generator[str, None, None]:
         """
@@ -219,9 +333,27 @@ class Engine:
         The request joins the running batch unless it needs something the batch does not do, in
         which case it takes the exclusive path (`model.generate`, alone, as in M1):
         batching is off or unavailable (`batching_unavailable` says why); `typical_p != 1` or
-        `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); or the
-        prompt plus `max_new_tokens` does not fit in the paged KV cache.
+        `repeat_penalty != 1`; extra keyword arguments (they go to `generate` unchanged); the
+        prompt plus `max_new_tokens` does not fit in the paged KV cache; or `draft=True`, which
+        lets the engine's drafter propose tokens, of which the model keeps its own picks (SPEC S1.18). `draft=None`
+        leaves that to the engine's `speculation`. A drafting request that could have joined the batch goes
+        on in it, where its last block ended, as soon as another request waits to join.
         """
+        timed = None
+        plain = not kwargs
+        if self.speculation != "off":
+            visits, free = self._gate.look()
+            if draft is None:
+                # Drafting runs alone, so a request that finds others at work joins the batch instead.
+                draft = free and plain and (self.speculation == "on" or self._speeds.drafting_is_next())
+            if self.speculation == "auto" and free:
+                timed = self._speeds.timed
+        if draft:
+            if self._assistant_model is None:
+                raise ValueError(f"{self.model_id} was loaded without a drafter (assistant_model).")
+            kwargs["assistant_model"] = self._assistant_model
+            if hasattr(self._assistant_model.config, "target_layer_ids"):
+                kwargs["speculation_type"] = "dflash"
         prompt = self.tokenizer.apply_chat_template(
             messages,
             tools=tools or None,
@@ -233,7 +365,7 @@ class Engine:
         input_ids = self.tokenizer(prompt, add_special_tokens=False)["input_ids"]
         prompt_length = len(input_ids)
         batcher = self._batcher
-        batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and not kwargs
+        batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and plain
         if max_new_tokens <= 0:
             if self.context_length is None:
                 raise ValueError("max_new_tokens must be positive when the context length is unknown.")
@@ -247,43 +379,68 @@ class Engine:
         if max_new_tokens <= 0:
             raise ValueError(f"The prompt ({prompt_length} tokens) exceeds the token limit ({self.context_length}).")
 
+        params = None  # what the batch needs to serve the request
         if batchable and batcher.fits(prompt_length + max_new_tokens):
+            if temperature > 0 and seed is None:
+                seed = random.SystemRandom().randrange(2**62)
             if temperature > 0:
                 params = dict(
                     temperature=float(temperature),
                     top_k=int(top_k or 0),
                     top_p=float(top_p if top_p is not None else 1.0),
                     min_p=float(min_p or 0.0),
-                    seed=int(seed) if seed is not None else random.SystemRandom().randrange(2**62),
+                    seed=int(seed),
                 )
             else:
                 params = dict(_GREEDY)
-            yield from batcher.stream(input_ids, max_new_tokens, params, cancel)
-            return
-
-        yield from self._generate_exclusive(
-            input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-            kwargs, session_kv,
-        )
+        if params is not None and not draft:
+            chunks = batcher.stream(input_ids, max_new_tokens, params, cancel)
+        else:
+            chunks = self._generate_exclusive(
+                input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
+                kwargs, session_kv, params,
+            )
+        if timed is not None:
+            chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
+        fast = self._compiled
+        # The compile rests while a request runs, a batched one too: they would share the cores.
+        with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
+            yield from chunks
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None,
+        kwargs, session_kv=None, batch_params=None,
     ) -> Generator[str, None, None]:
-        """ One `model.generate`, with no other generation running (the M1 engine). """
+        """
+        One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
+        the model up at the next step's end when another request waits to join the batch, and goes on in it.
+        """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
-        stop = threading.Event()
+        gate, batcher, stop = self._gate, self._batcher, threading.Event()
+        prompt_length = len(input_ids)
+        accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
 
         class _Stop(StoppingCriteria):
             def __call__(self, input_ids, scores, **_):
-                return stop.is_set() or (cancel is not None and cancel.is_set())
+                if stop.is_set() or (cancel is not None and cancel.is_set()):
+                    return True
+                if batch_params is None or not gate.batch_waits():
+                    return False
+                tokens = input_ids[0, prompt_length:].tolist()
+                if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
+                    return False  # the reply is complete: `generate` ends it
+                accepted.extend(tokens)
+                return True
 
         kv_lock = getattr(session_kv, "lock", None) or nullcontext()
-        with kv_lock, self._gate.exclusive(self._wait()):
+        with kv_lock, gate.exclusive(self._wait()) as share:
             inputs = torch.tensor([input_ids], dtype=torch.long, device=self.model.device)
-            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+            if batch_params is None:
+                streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+            else:
+                streamer = _TokenStreamer()
             # `generate` runs greedily and Gemstone's own sampler, the one the batch uses (S1.12),
             # picks the token from the request's seed: no torch RNG is touched (FT7, #182).
             generation_kwargs = dict(
@@ -296,12 +453,21 @@ class Engine:
                 stopping_criteria=StoppingCriteriaList([_Stop()]),
                 pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
             )
+            # The compiled model takes what it was compiled for: `generate` as this method calls it.
+            # Until its graphs are there the own model is faster: uncompiled, every token would copy
+            # the whole preallocated cache, which without a token limit has room for the full context.
+            model, fast = self.model, self._compiled
+            if fast is not None and not kwargs and fast.torchnative_compile["background"].ready:
+                model = fast
+            past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
+            if model is not self.model:
+                generation_kwargs[cache_argument()] = static_cache(model, prompt_length + max_new_tokens, past_kv)
             if session_kv is not None:
-                past_kv = session_kv.prepare(self.model_id, input_ids)
                 generation_kwargs["return_dict_in_generate"] = True
                 generation_kwargs["use_cache"] = True
-                if past_kv is not None:
-                    generation_kwargs["past_key_values"] = past_kv
+                if past_kv is not None and model is self.model:
+                    past_kv = growing_cache(model, past_kv)
+                    generation_kwargs[cache_argument()] = past_kv
             if temperature > 0:
                 generation_kwargs.update(logits_processor=LogitsProcessorList([_ExclusiveSampler(
                     temperature=float(temperature),
@@ -318,11 +484,18 @@ class Engine:
 
             def run():
                 try:
-                    with torch.no_grad():
-                        result = self.model.generate(**generation_kwargs)
+                    drafting = "assistant_model" in generation_kwargs and cache_argument() in generation_kwargs
+                    with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext(), \
+                            _assistant_kv(self.model, generation_kwargs.get("assistant_model")):
+                        cache = generation_kwargs.get(cache_argument())
+                        if model is not self.model and prompt_length > 1 and reads_first_token_alone(model, cache):
+                            model.generate(input_ids=inputs[:, :1], attention_mask=torch.ones_like(inputs[:, :1]),
+                                           max_new_tokens=1, do_sample=False,
+                                           pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
+                        result = model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
-                        past = getattr(result, "past_key_values", None)
+                        past = getattr(result, cache_argument(), None)
                         if sequences is not None and past is not None:
                             session_kv.store(self.model_id, sequences[0].tolist(), past)
                             from .settings import Session
@@ -337,9 +510,18 @@ class Engine:
             worker.start()
             exhausted = False
             try:
-                for text in streamer:
-                    if text:
-                        yield text
+                if batch_params is None:
+                    for text in streamer:
+                        if text:
+                            yield text
+                else:
+                    # The batch's own rule turns tokens into text, so nothing is lost or said twice between the two.
+                    reply, tokens = _ReplyText(self.tokenizer), []
+                    for new in streamer:
+                        tokens += new
+                        yield from reply.more(tokens)
+                    if not accepted:
+                        yield from reply.more(tokens, done=True)
                 exhausted = True
             finally:
                 stop.set()  # the consumer stopped early, or the stream ended
@@ -349,19 +531,166 @@ class Engine:
                 worker.join()
             if failure:
                 raise failure[0]
+            if accepted:
+                share(batcher.start, batcher.stop)
+                yield from batcher.run(
+                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
+
+
+def _compile_in_background(model):
+    """
+    A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
+    uncompiled until the graphs are ready. PyTorch, and a torchnative without it, have none.
+    """
+    try:
+        from torchnative.compile import in_background
+    except ImportError:
+        return None
+    return in_background(model) if takes_static_cache(model) else None
+
+
+def _assistant_kv(model, assistant_model):
+    """ What a drafter that reads the target's keys and values needs around `generate`; nothing for the others. """
+    if assistant_model is None or assistant_model.config.model_type not in GEMMA4_ASSISTANTS:
+        return nullcontext()
+    return only_accepted_kv(model, assistant_model)
+
+
+@contextmanager
+def _only_uncached_input(model):
+    """
+    While this is open, a forward of `model` reads only the tokens its KV cache does not hold yet.
+    `generate` with an `assistant_model` passes the whole prompt in its first forward even when the
+    cache it was given already covers part of it (transformers 5.23), which appends that part a second
+    time and changes the reply. The last position says how long the whole sequence is, so what the cache
+    does not hold is new. A forward that is right already is left alone.
+    """
+    def trim(_, args, kwargs):
+        ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
+        cache = kwargs.get(cache_argument())
+        if ids is None or cache is None or positions is None:
+            return None
+        new = int(positions.flatten()[-1]) + 1 - int(cache.get_seq_length())
+        if not 0 < new < ids.shape[1]:
+            return None
+        kwargs.update(input_ids=ids[:, -new:], position_ids=positions[..., -new:])
+        return args, kwargs
+
+    hook = model.register_forward_pre_hook(trim, with_kwargs=True)
+    try:
+        yield
+    finally:
+        hook.remove()
+
+
+def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[int], target, tokenizer, hub_kwargs: Dict[str, Any]):
+    """
+    What `generate` takes as `assistant_model` (SPEC S1.18): a DFlash checkpoint is read by our own
+    `Qwen3AssistantModel`, anything else is an autoregressive model. `generate` verifies each
+    block with the request's own sampler: `do_sample` is off and `_ExclusiveSampler` leaves one
+    token selectable per position, so a drafted token is kept only if the target picks it too.
+    """
+    from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedConfig
+    from .models.qwen3_assistant.configuration_qwen3_assistant import is_dflash
+
+    # The revision names a commit of the target's repository, not of the assistant's.
+    hub_kwargs = {**hub_kwargs, "revision": None}
+    try:
+        config = PreTrainedConfig.get_config_dict(assistant_model, **hub_kwargs)[0]
+    except OSError:
+        config = {}  # No config: reading it as an autoregressive model below says what is missing.
+    if is_dflash(config):
+        return _load_dflash_assistant(assistant_model, config, num_assistant_tokens, target, hub_kwargs)
+    gemma4 = is_gemma4_assistant(config)
+    if gemma4:
+        _check_gemma4_assistant(assistant_model, config, target)
+        if num_assistant_tokens is None:  # the length its authors chose
+            num_assistant_tokens = _assistant_tokens_of(assistant_model, hub_kwargs)
+    num_assistant_tokens = 4 if num_assistant_tokens is None else num_assistant_tokens
+    if num_assistant_tokens < 1:
+        raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
+    if AutoTokenizer.from_pretrained(assistant_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
+        raise ValueError(f"The drafter {assistant_model} does not have the target's vocabulary.")
+    loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **NO_HUB_CODE, **hub_kwargs)
+    own, known = (model.config.get_text_config().vocab_size for model in (loaded, target))
+    if own > known:
+        raise ValueError(f"The drafter {assistant_model} can propose {own} token ids, the target knows {known}.")
+    generation_config = loaded.generation_config
+    generation_config.num_assistant_tokens = num_assistant_tokens
+    # A fixed block: transformers would otherwise change its length, or cut it where the assistant is unsure.
+    generation_config.num_assistant_tokens_schedule = "constant"
+    generation_config.assistant_confidence_threshold = 0.0
+    return loaded.to(target.device).eval()
+
+
+def _check_gemma4_assistant(assistant_model: str, config: dict, target) -> None:
+    """ A `ValueError` if this Gemma 4 drafter was made for another target. It reads the target's keys and values. """
+    goal = target.config.get_text_config()
+    if target.config.model_type not in TARGET_MODEL_TYPES:
+        raise ValueError(f"The drafter {assistant_model} was made for a Gemma 4 model, not for {target.config.model_type}.")
+    if config.get("backbone_hidden_size") != goal.hidden_size:
+        raise ValueError(f"The drafter {assistant_model} was made for another target: "
+                         f"hidden size {config.get('backbone_hidden_size')}, not {goal.hidden_size}.")
+
+
+def _assistant_tokens_of(assistant_model: str, hub_kwargs: Dict[str, Any]) -> Optional[int]:
+    """ The block length a drafter's own `generation_config.json` asks for, if it has one. """
+    from transformers import GenerationConfig
+
+    try:
+        return GenerationConfig.from_pretrained(assistant_model, **hub_kwargs).num_assistant_tokens
+    except OSError:
+        return None
+
+
+def _load_dflash_assistant(assistant_model: str, config: dict, num_assistant_tokens: Optional[int], target, hub_kwargs: Dict[str, Any]):
+    """
+    The DFlash checkpoint `assistant_model` for `target`, or a `ValueError` that says why it does not fit.
+    A block may be shorter than the one it was trained with, not longer (section 5 of the paper).
+    """
+    from .models.qwen3_assistant import Qwen3AssistantConfig, Qwen3AssistantModel
+    from .models.qwen3_assistant.modeling_qwen3_assistant import DFLASH_KEY_MAPPING
+
+    config, goal = Qwen3AssistantConfig.from_dflash(assistant_model, config), target.config
+    for name, own, other in (
+        ("model type", "qwen3", goal.model_type),
+        ("hidden size", config.hidden_size, goal.hidden_size),
+        ("vocabulary size", config.vocab_size, goal.vocab_size),
+        ("number of target layers", config.num_target_layers, goal.num_hidden_layers),
+    ):
+        if own != other:
+            raise ValueError(f"The drafter {assistant_model} was made for another target: {name} {own}, not {other}.")
+    most = config.block_size - 1
+    num_assistant_tokens = most if num_assistant_tokens is None else num_assistant_tokens
+    if not 1 <= num_assistant_tokens <= most:
+        raise ValueError(f"num_assistant_tokens must be between 1 and {most} for {assistant_model}, got {num_assistant_tokens}.")
+    config.block_size = num_assistant_tokens + 1  # the last accepted token comes first in a block
+    loaded, report = Qwen3AssistantModel.from_pretrained(
+        assistant_model, config=config, dtype=target.dtype, key_mapping=DFLASH_KEY_MAPPING, output_loading_info=True,
+        use_safetensors=True, **NO_HUB_CODE, **hub_kwargs)
+    wrong = {kind: sorted(map(str, report[kind])) for kind in ("missing_keys", "unexpected_keys", "mismatched_keys") if report[kind]}
+    if wrong:
+        raise ValueError(f"The tensors of {assistant_model} do not match a DFlash assistant: {wrong}.")
+    return loaded.to(target.device).eval()
 
 
 def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
     """
-    An estimate of a loaded model's memory: its parameters and buffers at their element size, plus
+    An estimate of a loaded model's memory: its parameters and buffers at their element size and
+    torchnative's quantised weights, which are neither (its `QuantizedLinear`), at their block size, plus
     a paged KV cache of `kv_cache_tokens` tokens (keys and values, every layer, in the weights'
     dtype). Activations and allocator overhead are not counted.
     """
     tensors = list(model.parameters()) + list(model.buffers())
     weights = sum(t.numel() * t.element_size() for t in tensors)
+    quantized = [m.qweight for m in model.modules() if getattr(m, "qweight", None) is not None]
+    if quantized:
+        import torch
+        weights += sum(torch._C._quantized_nbytes(t) for t in quantized)
     config = getattr(model, "config", None)
     if not kv_cache_tokens or config is None:
         return weights
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
     layers = getattr(config, "num_hidden_layers", None)
     heads = getattr(config, "num_attention_heads", None)
     kv_heads = getattr(config, "num_key_value_heads", None) or heads
@@ -373,6 +702,54 @@ def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
     return weights + kv_cache_tokens * layers * 2 * kv_heads * head_dim * element
 
 
+SPECULATION = ("off", "on", "auto")
+# From 5.25 transformers by default replaces layers with kernels: code it looks up on the Hub and runs.
+NO_HUB_CODE = dict(use_kernels=False)
+
+
+class _DraftSpeeds:
+    """
+    How fast replies come with and without the drafter, for `speculation="auto"` (SPEC S1.18). The first
+    request that can be timed runs without it and the second one with it. After that the faster way is taken,
+    and every `RETRY`-th request goes the other way, because the text, the heat of the device and the load change.
+    """
+
+    RETRY = 16
+    TOKENS = 16  # a shorter reply says little about the speed
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._speeds: Dict[bool, float] = {}  # drafted -> tokens per second
+        self._requests = 0
+
+    def drafting_is_next(self) -> bool:
+        with self._lock:
+            if len(self._speeds) < 2:
+                return False in self._speeds
+            self._requests += 1
+            faster = self._speeds[True] > self._speeds[False]
+            return faster != (self._requests % self.RETRY == 0)
+
+    def timed(self, chunks, drafted: bool, tokenizer, alone) -> Generator[str, None, None]:
+        """ `chunks` unchanged; a reply that had the model to itself is timed from its first chunk to its last. """
+        first = last = None
+        later = []
+        for chunk in chunks:
+            last = time.perf_counter()
+            if first is None:
+                first = last
+            else:
+                later.append(chunk)
+            yield chunk
+        if not later or last <= first or not alone():
+            return
+        tokens = len(tokenizer("".join(later), add_special_tokens=False)["input_ids"])
+        if tokens >= self.TOKENS:
+            with self._lock:
+                speed, before = tokens / (last - first), self._speeds.get(drafted)
+                self._speeds[drafted] = speed if before is None else (speed + before) / 2
+
+
 class _Gate:
     """
     Shared/exclusive access to the model. Batched requests share it; an exclusive request waits
@@ -382,13 +759,30 @@ class _Gate:
     def __init__(self):
         self._cond = threading.Condition()
         self._shared = 0
+        self._shared_waiting = 0
         self._exclusive = False
         self._exclusive_waiting = 0
+        self._visits = 0
+
+    def look(self) -> Tuple[int, bool]:
+        """ How many requests have come so far, and whether the model is free now. """
+        with self._cond:
+            return self._visits, not (self._exclusive or self._shared or self._exclusive_waiting)
+
+    def batch_waits(self) -> bool:
+        """ Whether a batched request waits for nothing but the exclusive request that runs now. """
+        with self._cond:
+            return self._shared_waiting > 0 and self._exclusive_waiting == 0
 
     @contextmanager
     def exclusive(self, timeout: Optional[float] = None):
-        """ Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`. """
+        """
+        Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`.
+        Gives a function that makes the holder the first sharer (its arguments are those of `shared`)
+        without letting go of the gate in between, so it neither waits nor times out a second time.
+        """
         with self._cond:
+            self._visits += 1
             self._exclusive_waiting += 1
             try:
                 taken = self._cond.wait_for(lambda: not self._exclusive and self._shared == 0, timeout)
@@ -398,12 +792,24 @@ class _Gate:
             if not taken:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             self._exclusive = True
-        try:
-            yield
-        finally:
+        leave = None
+
+        def share(on_first, on_last):
+            nonlocal leave
             with self._cond:
-                self._exclusive = False
+                on_first()
+                self._exclusive, self._shared, leave = False, 1, on_last
                 self._cond.notify_all()
+
+        try:
+            yield share
+        finally:
+            if leave is not None:
+                self._leave(leave)
+            else:
+                with self._cond:
+                    self._exclusive = False
+                    self._cond.notify_all()
 
     @contextmanager
     def shared(self, on_first, on_last, timeout: Optional[float] = None):
@@ -412,7 +818,13 @@ class _Gate:
         lock). Waits up to `timeout` seconds (None: without a limit), else raises `ModelBusy`.
         """
         with self._cond:
-            if not self._cond.wait_for(lambda: not self._exclusive and self._exclusive_waiting == 0, timeout):
+            self._visits += 1
+            self._shared_waiting += 1
+            try:
+                free = self._cond.wait_for(lambda: not self._exclusive and self._exclusive_waiting == 0, timeout)
+            finally:
+                self._shared_waiting -= 1
+            if not free:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             if self._shared == 0:
                 on_first()
@@ -420,13 +832,51 @@ class _Gate:
         try:
             yield
         finally:
-            with self._cond:
-                self._shared -= 1
-                if self._shared == 0:
-                    try:
-                        on_last()
-                    finally:
-                        self._cond.notify_all()
+            self._leave(on_last)
+
+    def _leave(self, on_last):
+        with self._cond:
+            self._shared -= 1
+            if self._shared == 0:
+                try:
+                    on_last()
+                finally:
+                    self._cond.notify_all()
+
+
+class _ReplyText:
+    """ The text of a reply whose tokens arrive bit by bit, as the chunks that have not been given out yet. """
+
+    def __init__(self, tokenizer):
+        self.tokenizer, self.sent = tokenizer, ""
+
+    def more(self, tokens: List[int], done: bool = False) -> Generator[str, None, None]:
+        """ `tokens` are all of the reply so far. """
+        text, sent = self.tokenizer.decode(tokens, skip_special_tokens=True), self.sent
+        # Hold back an incomplete UTF-8 sequence until its next token arrives.
+        if (done or not text.endswith("\ufffd")) and text.startswith(sent) and len(text) > len(sent):
+            self.sent = text
+            yield text[len(sent):]
+
+
+class _TokenStreamer:
+    """ A `streamer` for `generate` that hands the generated tokens to another thread, a list per step. """
+
+    def __init__(self):
+        self._steps: queue.Queue = queue.Queue()
+        self._prompt = True
+
+    def put(self, value):
+        if self._prompt:  # `generate` puts the prompt first
+            self._prompt = False
+        else:
+            self._steps.put(value.flatten().tolist())
+
+    def end(self):
+        self._steps.put(None)
+
+    def __iter__(self):
+        return iter(self._steps.get, None)
 
 
 class _BatchingUnavailable(Exception):
@@ -468,6 +918,7 @@ class _Batcher:
 
         eos = model.generation_config.eos_token_id
         self._eos = eos if eos is not None else tokenizer.eos_token_id
+        self.eos_tokens = set() if self._eos is None else set(self._eos if isinstance(self._eos, (list, tuple)) else [self._eos])
         generation_config = GenerationConfig(do_sample=False, eos_token_id=self._eos, max_new_tokens=256)
         cb_config = ContinuousBatchingConfig(
             page_size=page_size,
@@ -486,8 +937,7 @@ class _Batcher:
         try:
             switched = model.config._attn_implementation
             if switched != self._paged and switched == self._paged.split("|", 1)[1]:
-                # transformers 5.19+ runs continuous batching on the plain implementation and drops
-                # the `paged|` prefix (all but `paged|eager`; the prefix goes away in 5.23): use it
+                # a model whose config rewrites a `paged|` name to the plain one: use what it chose
                 self._paged = switched
             if switched != self._paged:
                 raise _BatchingUnavailable(f"{type(model).__name__} cannot switch to {self._paged} attention.")
@@ -523,7 +973,7 @@ class _Batcher:
         if self.model.config._attn_implementation != implementation:
             self.model.set_attn_implementation(implementation)
 
-    def _start(self):
+    def start(self):
         """ First batched request: switch to paged attention and start the loop and the dispatcher. """
         self._set_attention(self._paged)
         try:
@@ -534,7 +984,7 @@ class _Batcher:
         self._dispatcher = threading.Thread(target=self._dispatch, args=(self.manager,), daemon=True)
         self._dispatcher.start()
 
-    def _stop(self):
+    def stop(self):
         """ Last batched request left: stop the loop (keeping its cache) and restore the attention. """
         try:
             self.manager.stop(block=True, keep_for_next_session=True)
@@ -558,51 +1008,55 @@ class _Batcher:
                 target.put(result)
 
     def stream(self, input_ids, max_new_tokens, params, cancel) -> Generator[str, None, None]:
-        with self._gate.shared(self._start, self._stop, self.queue_timeout):
-            request_id = _next_request_id()
-            with self._queues_lock:
-                outputs = self._queues[request_id] = queue.Queue()
-            finished = False
-            try:
-                added = self.manager.add_request(
-                    input_ids=list(input_ids),
-                    request_id=request_id,
-                    max_new_tokens=max_new_tokens,
-                    streaming=True,
-                    eos_token_id=self._eos,
-                    **params,
-                )
-                if added is None:
-                    raise RuntimeError("The continuous-batching loop did not accept the request.")
+        with self._gate.shared(self.start, self.stop, self.queue_timeout):
+            yield from self.run(input_ids, max_new_tokens, params, cancel, _ReplyText(self.tokenizer))
 
-                sent = ""
-                while True:
-                    if cancel is not None and cancel.is_set():
-                        break
-                    try:
-                        result = outputs.get(timeout=0.05)
-                    except queue.Empty:
-                        if not self.manager.is_running():
-                            raise RuntimeError("The continuous-batching loop stopped before the request finished.")
-                        continue
-                    if result.error is not None:
-                        finished = True  # failed requests are already out of the batch
-                        raise RuntimeError(f"Generation failed: {result.error}")
-                    text = self.tokenizer.decode(result.generated_tokens, skip_special_tokens=True)
-                    done = result.is_finished()
-                    # Hold back an incomplete UTF-8 sequence until its next token arrives.
-                    if (done or not text.endswith("�")) and text.startswith(sent) and len(text) > len(sent):
-                        chunk, sent = text[len(sent):], text
-                        yield chunk
-                    if done:
-                        finished = True
-                        break
-            finally:
-                if not finished:
-                    self.manager.cancel_request(request_id)
-                with self._queues_lock:
-                    self._queues.pop(request_id, None)
-                _SAMPLER_STATE.forget(request_id)
+    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=()) -> Generator[str, None, None]:
+        """
+        One request of a sharer of the gate. `before`: the tokens of the reply that `input_ids` ends with,
+        generated elsewhere; `reply` knows how much of their text was given out.
+        """
+        request_id = _next_request_id()
+        with self._queues_lock:
+            outputs = self._queues[request_id] = queue.Queue()
+        finished = False
+        if before and params["seed"] >= 0:
+            _SAMPLER_STATE.skip(request_id, params["seed"], len(before))
+        try:
+            added = self.manager.add_request(
+                input_ids=list(input_ids),
+                request_id=request_id,
+                max_new_tokens=max_new_tokens,
+                streaming=True,
+                eos_token_id=self._eos,
+                **params,
+            )
+            if added is None:
+                raise RuntimeError("The continuous-batching loop did not accept the request.")
+
+            while True:
+                if cancel is not None and cancel.is_set():
+                    break
+                try:
+                    result = outputs.get(timeout=0.05)
+                except queue.Empty:
+                    if not self.manager.is_running():
+                        raise RuntimeError("The continuous-batching loop stopped before the request finished.")
+                    continue
+                if result.error is not None:
+                    finished = True  # failed requests are already out of the batch
+                    raise RuntimeError(f"Generation failed: {result.error}")
+                done = result.is_finished()
+                yield from reply.more([*before, *result.generated_tokens], done)
+                if done:
+                    finished = True
+                    break
+        finally:
+            if not finished:
+                self.manager.cancel_request(request_id)
+            with self._queues_lock:
+                self._queues.pop(request_id, None)
+            _SAMPLER_STATE.forget(request_id)
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -615,7 +1069,8 @@ class _Batcher:
 # sampling in these per-request logits processors instead: the last one draws each row's token
 # from that request's own random stream (`random.Random(seed)`) and leaves only that token
 # selectable. The stream is plain Python, so it needs no torch RNG (torchnative has no
-# `torch.Generator` yet).
+# `torch.Generator` yet). A filter that is an identity for the whole batch is skipped (`_NEUTRAL`,
+# #74): a greedy batch runs none of them.
 # --------------------------------------------------------------------------------------------- #
 
 def _sampling_processors():
@@ -625,6 +1080,10 @@ def _sampling_processors():
     )
 
     processors = [cls() for cls in _SAMPLERS]
+    *filters, draw = processors
+    draw.filters = filters
+    for processor in filters:
+        processor.draw = draw
     batch = ContinuousBatchingLogitsProcessorList(LogitsProcessorList(processors), per_request_processors=False)
     batch.tensors_required = len(processors)  # one int32 argument row per processor
     batch.do_processing = True
@@ -647,6 +1106,14 @@ class _SamplerState:
             while len(draws) <= index:
                 draws.append(generator.random())
             return draws[index]
+
+    def skip(self, request_id: str, seed: int, count: int):
+        """ The first `count` draws of this seed are used up: the request's first token takes the next one. """
+        generator = random.Random(seed)
+        for _ in range(count):
+            generator.random()
+        with self._lock:
+            self._draws[request_id] = (generator, [])
 
     def forget(self, request_id: str):
         with self._lock:
@@ -672,14 +1139,25 @@ def _temperature(scores, temperature):
     return scores / temperature
 
 
-def _top_k(scores, k):
+def _top_k(scores, k, largest=None):
+    """
+    `largest` is the largest k of the batch as a Python int (0: a row is off; None: read it from
+    `k`). Below the vocabulary size, each row's threshold comes from a partial selection of that
+    many values (`torch.topk`) instead of a sort of the whole row: the k-th largest value is the
+    same either way, so the result is identical (#74).
+    """
     import torch
 
     vocab = scores.size(-1)
     k = k.to(torch.int64)
     k = torch.where(k <= 0, torch.full_like(k, vocab), k.clamp(max=vocab))  # 0 = off
-    sorted_scores = torch.sort(scores, dim=-1, descending=True)[0]
-    thresholds = sorted_scores.gather(-1, k - 1)
+    if largest is None:
+        largest = int(k.max().item())
+    if 0 < largest < vocab:
+        top = torch.topk(scores, largest, dim=-1, largest=True, sorted=True)[0]
+    else:
+        top = torch.sort(scores, dim=-1, descending=True)[0]
+    thresholds = top.gather(-1, k - 1)
     return scores.masked_fill(scores < thresholds, float("-inf"))
 
 
@@ -696,7 +1174,7 @@ def _top_p(scores, top_p):
 
 def _min_p(scores, min_p):
     probs = scores.softmax(dim=-1)
-    remove = probs < min_p * probs.max(dim=-1, keepdim=True).values
+    remove = probs < min_p * probs.amax(dim=-1, keepdim=True)  # not .max().values: see #279
     return scores.masked_fill(remove, float("-inf"))
 
 
@@ -730,6 +1208,73 @@ def _draw(scores, u):
     return torch.where(u < 0, scores, chosen)
 
 
+def _sample(scores, u, largest_k, temperature=None, top_k=None, top_p=None, min_p=None):
+    """
+    `_draw` after `_temperature`, `_top_k`, `_top_p` and `_min_p`, on the leading candidates of each
+    row instead of the whole vocabulary: the filters only ever keep the most likely tokens, so they
+    need the few largest scores in order and not a sort of the row.
+
+    Each argument is a [B, 1] tensor, or None where it is neutral for the whole batch; `largest_k`
+    is the batch's largest k (0: a row that draws has none). A row that draws needs top_k, top_p or
+    min_p (`_from_candidates`). The candidates are enough once the last of them is filtered out:
+    then so is every token after it. Until then more are taken, up to the vocabulary.
+
+    The token is the one the filters give in turn, except where a probability sum falls within
+    float rounding of `top_p` or of the drawn number (the sums are over fewer terms here).
+    """
+    import torch
+
+    vocab = scores.size(-1)
+    greedy = u < 0
+    mass = None
+    count = min(vocab, largest_k + 1 if largest_k > 0 else _FIRST_CANDIDATES)
+    while True:
+        values, tokens = torch.topk(scores, count, dim=-1, largest=True, sorted=True)
+        if temperature is not None:
+            values = values / temperature
+        keep = torch.isfinite(values)
+        more = torch.zeros_like(greedy)  # top_k keeps tokens that are not among the candidates yet
+        if top_k is not None:
+            k = torch.where(top_k <= 0, torch.full_like(top_k, count), top_k.clamp(max=count)).to(torch.int64)
+            # As `_top_k`: every token that ties with the k-th largest stays. A k beyond the
+            # candidates (another row's k is smaller, or off) keeps all of them.
+            keep = keep & (values >= values.gather(-1, k - 1))
+            more = (top_k > 0) & keep[..., -1:]
+        weights = (values - values[..., :1]).exp() * keep  # relative to the most likely token
+        if top_p is not None:
+            total = weights.sum(dim=-1, keepdim=True)
+            if largest_k <= 0:  # a row without top_k shares its probability with all its tokens
+                if mass is None:
+                    whole = scores if temperature is None else scores / temperature
+                    mass = 1.0 / whole.softmax(dim=-1).amax(dim=-1, keepdim=True)
+                total = mass if top_k is None else torch.where(top_k <= 0, mass, total)
+            before = weights.cumsum(dim=-1) - weights  # of the tokens more likely than this one
+            inside = (before < top_p * total) | (top_p >= 1)
+            inside[..., :1] = True  # always keep the most likely token
+            keep = keep & inside
+        if min_p is not None:
+            keep = keep & (weights >= min_p)
+        if count == vocab or bool((greedy | ~(more | keep[..., -1:])).all()):
+            break
+        count = min(vocab, count * 8)
+    # The draw is over the kept tokens in the order of the vocabulary, as `_draw`'s.
+    tokens, order = torch.sort(tokens, dim=-1)
+    cdf = (weights * keep).gather(-1, order).cumsum(dim=-1)
+    target = u.clamp(min=0.0, max=1.0 - 2.0**-24) * cdf[..., -1:]
+    place = (cdf <= target).sum(dim=-1, keepdim=True).clamp(max=count - 1)
+    chosen = torch.full_like(scores, float("-inf")).scatter(-1, tokens.gather(-1, place), 0.0)
+    return torch.where(greedy, scores, chosen) if bool(greedy.any()) else chosen
+
+
+# How many candidates `_sample` takes first when no top_k says how many there are.
+_FIRST_CANDIDATES = 64
+
+
+def _from_candidates(top_k, top_p, min_p) -> bool:
+    """ Whether a request that draws keeps only its most likely tokens, so `_sample` can serve it. """
+    return not (_NEUTRAL["top_k"](top_k) and _NEUTRAL["top_p"](top_p) and _NEUTRAL["min_p"](min_p))
+
+
 class _ExclusiveSampler:
     """
     The exclusive path's sampler: a transformers logits processor for a greedy `generate` that
@@ -757,13 +1302,27 @@ class _ExclusiveSampler:
         def arg(value, dtype=torch.float32):
             return torch.full((rows, 1), value, dtype=dtype, device=scores.device)
 
-        scores = _temperature(scores, arg(temperature))
-        scores = _top_k(scores, arg(top_k, torch.int64))
-        scores = _top_p(scores, arg(top_p))
-        scores = _min_p(scores, arg(min_p))
+        u = arg(self.uniform(input_ids.size(-1) - self.prompt_length))
+        if typical_p >= 1.0 and _from_candidates(top_k, top_p, min_p):
+            return _sample(
+                scores, u, top_k,
+                temperature=None if _NEUTRAL["temperature"](temperature) else arg(temperature),
+                top_k=None if _NEUTRAL["top_k"](top_k) else arg(top_k, torch.int64),
+                top_p=None if _NEUTRAL["top_p"](top_p) else arg(top_p),
+                min_p=None if _NEUTRAL["min_p"](min_p) else arg(min_p),
+            )
+        # A filter at its neutral value is an identity (`_NEUTRAL`) and is skipped (#74).
+        if not _NEUTRAL["temperature"](temperature):
+            scores = _temperature(scores, arg(temperature))
+        if not _NEUTRAL["top_k"](top_k):
+            scores = _top_k(scores, arg(top_k, torch.int64), top_k)
+        if not _NEUTRAL["top_p"](top_p):
+            scores = _top_p(scores, arg(top_p))
+        if not _NEUTRAL["min_p"](min_p):
+            scores = _min_p(scores, arg(min_p))
         if typical_p < 1.0:
             scores = _typical_p(scores, arg(typical_p))
-        return _draw(scores, arg(self.uniform(input_ids.size(-1) - self.prompt_length)))
+        return _draw(scores, u)
 
 
 def _define_samplers():
@@ -776,64 +1335,98 @@ def _define_samplers():
     def float_arg(tensor_arg, rows):
         return tensor_arg[:rows].view(dtype=torch.float32).unsqueeze(-1)  # [B, 1]
 
-    class Temperature(ContinuousBatchingLogitsProcessor):
-        supported_kwargs = {"temperature": float}
+    class Filter(ContinuousBatchingLogitsProcessor):
+        """
+        One per-request filter of the batch. The manager calls `prepare_tensor_args` for the rows
+        of a step before its forward and `__call__` on their scores after it, from its one loop
+        thread (`use_async_batching=False`), so what `prepare_tensor_args` records describes the
+        batch `__call__` then sees. `neutral` is True when every row's argument makes the filter
+        an identity (`_NEUTRAL`): the call then returns the scores untouched instead of running a
+        sort, a softmax or a cumulative sum over the whole vocabulary for nothing (#74). A greedy
+        batch (`_GREEDY`) skips all five filters.
+        """
         ignored_kwargs = ()
+        neutral = False
+        draw = None  # in a batch, the `Draw` that may do this filter's work (`Draw.together`)
+        argument = None
+
+        def left_to_draw(self, tensor_arg):
+            """ Whether `Draw` applies this filter itself; it is then handed the argument. """
+            if self.draw is None or not self.draw.together:
+                return False
+            self.argument = None if self.neutral else tensor_arg
+            return True
+
+        def values(self, requests, default):
+            name = next(iter(self.supported_kwargs))
+            values = [r.state.logit_processor_kwargs.get(name, default) for r in requests]
+            self.neutral = all(_NEUTRAL[name](value) for value in values)
+            return values
+
+    class Temperature(Filter):
+        supported_kwargs = {"temperature": float}
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.copy_(torch.ones_like(int32_tensor, dtype=torch.float32).view(dtype=torch.int32))
 
         def prepare_tensor_args(self, requests):
-            return as_float([r.state.logit_processor_kwargs.get("temperature", 1.0) for r in requests])
+            return as_float(self.values(requests, 1.0))
 
         def __call__(self, scores, tensor_arg):
+            if self.left_to_draw(tensor_arg) or self.neutral:
+                return scores
             return _temperature(scores, float_arg(tensor_arg, scores.size(0)))
 
-    class TopK(ContinuousBatchingLogitsProcessor):
+    class TopK(Filter):
         supported_kwargs = {"top_k": int}
-        ignored_kwargs = ()
+        largest = 0  # the batch's largest k (0: a row is off), for `_top_k`'s partial selection
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.fill_(0)
 
         def prepare_tensor_args(self, requests):
-            return torch.tensor(
-                [r.state.logit_processor_kwargs.get("top_k", 0) for r in requests], dtype=torch.int32, device="cpu"
-            )
+            ks = [int(k) for k in self.values(requests, 0)]
+            self.largest = 0 if any(k <= 0 for k in ks) else max(ks, default=0)
+            return torch.tensor(ks, dtype=torch.int32, device="cpu")
 
         def __call__(self, scores, tensor_arg):
-            return _top_k(scores, tensor_arg[: scores.size(0)].unsqueeze(-1))
+            if self.left_to_draw(tensor_arg) or self.neutral:
+                return scores
+            return _top_k(scores, tensor_arg[: scores.size(0)].unsqueeze(-1), self.largest)
 
-    class TopP(ContinuousBatchingLogitsProcessor):
+    class TopP(Filter):
         supported_kwargs = {"top_p": float}
-        ignored_kwargs = ()
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.copy_(torch.ones_like(int32_tensor, dtype=torch.float32).view(dtype=torch.int32))
 
         def prepare_tensor_args(self, requests):
-            return as_float([r.state.logit_processor_kwargs.get("top_p", 1.0) for r in requests])
+            return as_float(self.values(requests, 1.0))
 
         def __call__(self, scores, tensor_arg):
+            if self.left_to_draw(tensor_arg) or self.neutral:
+                return scores
             return _top_p(scores, float_arg(tensor_arg, scores.size(0)))
 
-    class MinP(ContinuousBatchingLogitsProcessor):
+    class MinP(Filter):
         supported_kwargs = {"min_p": float}
-        ignored_kwargs = ()
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.copy_(torch.zeros_like(int32_tensor, dtype=torch.float32).view(dtype=torch.int32))
 
         def prepare_tensor_args(self, requests):
-            return as_float([r.state.logit_processor_kwargs.get("min_p", 0.0) for r in requests])
+            return as_float(self.values(requests, 0.0))
 
         def __call__(self, scores, tensor_arg):
+            if self.left_to_draw(tensor_arg) or self.neutral:
+                return scores
             return _min_p(scores, float_arg(tensor_arg, scores.size(0)))
 
-    class Draw(ContinuousBatchingLogitsProcessor):
+    class Draw(Filter):
         """ Inverse-CDF draw with the request's own uniform number; a negative seed means greedy. """
         supported_kwargs = {"seed": int}
-        ignored_kwargs = ()
+        filters = ()  # in a batch, the four filters before this one
+        together = False  # whether this step's filters and draw are one `_sample`
 
         def fill_defaults(self, int32_tensor):
             int32_tensor.copy_(torch.full_like(int32_tensor, -1.0, dtype=torch.float32).view(dtype=torch.int32))
@@ -843,7 +1436,7 @@ def _define_samplers():
             for r in requests:
                 state = r.state
                 seed = state.logit_processor_kwargs.get("seed", -1)
-                if seed < 0:
+                if _NEUTRAL["seed"](seed):
                     uniforms.append(-1.0)
                     continue
                 # Index of the token being drawn. A request the cache had to evict restarts with its
@@ -852,10 +1445,30 @@ def _define_samplers():
                 folded = len(state.initial_tokens) - true_prompt if true_prompt else 0
                 index = state.generated_len() + folded
                 uniforms.append(_SAMPLER_STATE.draw(state.request_id, seed, index))
+            self.neutral = all(u < 0 for u in uniforms)
+            drawing = [r.state.logit_processor_kwargs for r, u in zip(requests, uniforms) if u >= 0]
+            self.together = bool(self.filters) and bool(drawing) and all(
+                _from_candidates(kwargs.get("top_k", 0), kwargs.get("top_p", 1.0), kwargs.get("min_p", 0.0))
+                for kwargs in drawing
+            )
+            ks = [int(kwargs.get("top_k", 0)) for kwargs in drawing]
+            self.largest = 0 if any(k <= 0 for k in ks) else max(ks, default=0)
             return as_float(uniforms)
 
         def __call__(self, scores, tensor_arg):
-            return _draw(scores, float_arg(tensor_arg, scores.size(0)))
+            if self.neutral:
+                return scores
+            rows = scores.size(0)
+            if self.together:
+                temperature, top_k, top_p, min_p = (f.argument for f in self.filters)
+                return _sample(
+                    scores, float_arg(tensor_arg, rows), self.largest,
+                    temperature=None if temperature is None else float_arg(temperature, rows),
+                    top_k=None if top_k is None else top_k[:rows].unsqueeze(-1).to(torch.int64),
+                    top_p=None if top_p is None else float_arg(top_p, rows),
+                    min_p=None if min_p is None else float_arg(min_p, rows),
+                )
+            return _draw(scores, float_arg(tensor_arg, rows))
 
     return [Temperature, TopK, TopP, MinP, Draw]
 
@@ -875,10 +1488,61 @@ class _LazySamplers:
 _SAMPLERS = _LazySamplers()
 
 
-def _quantization_config(name: str):
-    """ Quantisation through transformers' HfQuantizer slot. Only torchnative provides one today. """
+class _PhaseTimer:
+    """ Seconds spent in each phase of a load, for the load log line (#284). """
+
+    def __init__(self):
+        self._start = self._last = time.perf_counter()
+        self._phases: list[tuple[str, float]] = []
+
+    def mark(self, name: str) -> None:
+        """ Close the phase `name`, which ran since the previous mark. """
+        now = time.perf_counter()
+        self._phases.append((name, now - self._last))
+        self._last = now
+
+    def __str__(self) -> str:
+        parts = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in self._phases)
+        return f"in {self._last - self._start:.1f}s: {parts}"
+
+
+def check_device(device: str) -> None:
+    """
+    Refuse a device the installed torch cannot use, before any weights load (SPEC S1.17), naming the
+    device and, for CUDA, the install that provides it.
+    """
+    import torch
+
+    kind = str(device).split(":")[0]
+    if kind == "cuda" and not torch.cuda.is_available():
+        built = getattr(torch.version, "cuda", None)
+        why = "no CUDA GPU is visible" if built else "this torch has no CUDA support"
+        raise ValueError(f"Device {device!r} is not available: {why}. "
+                         f"Install CUDA torch with `uv sync --python 3.15t --extra cuda` on a machine with an NVIDIA GPU.")
+    if kind == "mps":
+        mps = getattr(torch.backends, "mps", None)
+        if mps is None or not mps.is_available():
+            raise ValueError(f"Device {device!r} is not available: mps needs Apple silicon and a torch built with MPS.")
+
+
+def _use_torchnative_quantizers() -> None:
+    """
+    Have torchnative, where it is this torch, take the packed weights of a checkpoint that transformers would
+    unpack in every forward (Gemma 4's QAT checkpoints). PyTorch, and a torchnative without it, load as before.
+    """
     try:
-        from torchnative.quant import TorchnativeConfig
+        import torchnative.quant.hf  # noqa: F401  (registers with transformers)
+    except ImportError:
+        pass
+
+
+def _quantization_config(name: str):
+    """ Quantisation through transformers' HfQuantizer slot (SPEC S1.16). Only torchnative provides one. """
+    try:
+        from torchnative.quant import FORMATS, TorchnativeConfig
     except ImportError as e:
         raise ValueError(f"Quantisation '{name}' needs torchnative (uv sync --extra torchnative).") from e
+    formats = [f for f in FORMATS() if f not in ("f32", "f16", "bf16")]
+    if name not in formats:
+        raise ValueError(f"Quantisation '{name}' is not a torchnative format; use one of: {', '.join(formats)}.")
     return TorchnativeConfig(name)

@@ -1,0 +1,144 @@
+"""
+KV caches of the exclusive path (SPEC S1.11): preallocated for the compiled model, growing for the rest,
+and one turned into the other when a session changes sides.
+"""
+from typing import Optional
+
+
+def cache_argument() -> str:
+    """ What `generate` and the models call their KV cache: transformers 5.24.0 renamed it. """
+    import transformers
+    from packaging.version import Version
+
+    return "cache" if Version(transformers.__version__) >= Version("5.24.0") else "past_key_values"
+
+
+def _holding(cache) -> list:
+    """ The layers that hold keys and values. Those that use another layer's (Gemma 4) hold none. """
+    return [layer for layer in getattr(cache, "layers", None) or () if type(layer).__name__ != "DummyLayer"]
+
+
+def _static_layers(cache) -> bool:
+    from transformers.cache_utils import StaticLayer
+
+    layers = _holding(cache)
+    return bool(layers) and all(type(layer) is StaticLayer for layer in layers)
+
+
+def takes_static_cache(model) -> bool:
+    """ Whether every layer of `model` keeps its whole past in a plain preallocated cache, which can be rewound. """
+    try:
+        return _static_layers(_new_static(model, 8))
+    except Exception:  # an architecture transformers has no static cache for
+        return False
+
+
+def _new_static(model, room: int):
+    """
+    torchnative's own cache where there is one: it grows with the tokens up to `room`, and a sliding-window
+    layer keeps all of them, so that its graphs serve every length and it can be rewound.
+    """
+    config = model.config.get_text_config(decoder=True)
+    try:
+        from torchnative.compile import static_cache as new
+    except ImportError:
+        from transformers.cache_utils import StaticCache as new
+    return new(config=config, max_cache_len=room)
+
+
+def _copy_into(cache, start, length: int):
+    import torch
+
+    for to, of in zip(_holding(cache), _holding(start)):
+        keys, values = of.keys[:, :, :length], of.values[:, :, :length]
+        held = keys.shape[-2]
+        if held == length:
+            to.update(keys, values)
+            continue
+        # A sliding-window layer that kept its last tokens only. They go where they belong; the mask
+        # hides what is missing before them.
+        to.lazy_initialization(keys, values)
+        for whole, last in ((to.keys, keys), (to.values, values)):
+            whole.index_copy_(2, torch.arange(length - held, length, device=whole.device), last)
+        to.cumulative_length.fill_(length)
+        to.lost, to.window = length - held, of.sliding_window
+    return cache
+
+
+def static_cache(model, room: int, start=None):
+    """ A preallocated cache with space for `room` tokens that holds what `start` holds: `start` itself if it will do. """
+    if start is not None and _static_layers(start):
+        if hasattr(start, "torchnative_most"):  # it grows by itself, up to this
+            start.torchnative_most = max(start.torchnative_most, room)
+            return start
+        if _holding(start)[0].max_cache_len >= room:
+            return start
+    cache, length = _new_static(model, room), cache_length(start)
+    if not length:
+        return cache
+    space = _holding(cache)[0].max_cache_len
+    while space < length:
+        space *= 2
+    for layer in _holding(cache):
+        layer.max_cache_len = space  # nothing is allocated yet
+    return _copy_into(cache, start, length)
+
+
+def reads_first_token_alone(model, cache) -> bool:
+    """
+    Whether a prompt is faster with its first token in a call of its own: the layers that use another
+    layer's keys and values (Gemma 4) are then computed for the prompt's last token only. transformers
+    leaves that out for a prompt that starts an empty preallocated cache.
+    """
+    shared = getattr(model.config.get_text_config(decoder=True), "num_kv_shared_layers", 0)
+    return bool(shared) and cache_length(cache) == 0 and _static_layers(cache)
+
+
+def growing_cache(model, start):
+    """ `start` as a `DynamicCache`, for the calls that crop or extend it themselves (drafting). """
+    if start is None or not _static_layers(start):
+        return start
+    from transformers.cache_utils import DynamicCache
+
+    return _copy_into(DynamicCache(config=model.config), start, cache_length(start))
+
+
+def cache_length(cache) -> int:
+    return 0 if cache is None else int(cache.get_seq_length())
+
+
+def rewind(cache, length: int) -> None:
+    """ Keep only the first `length` tokens. """
+    if _static_layers(cache):
+        # What lies beyond the length is masked, and overwritten by the next tokens.
+        for layer in _holding(cache):
+            layer.cumulative_length.fill_(length)
+    else:
+        cache.crop(-(cache_length(cache) - length))
+
+
+def can_rewind(cache, length: int) -> bool:
+    """
+    Whether `rewind` to `length` leaves every layer what it needs. A sliding-window layer drops the tokens
+    that left its window, so once it is full nothing behind them can be brought back.
+    """
+    removed = cache_length(cache) - length
+    for layer in getattr(cache, "layers", ()):
+        lost = getattr(layer, "lost", 0)  # by a sliding window, before the cache was preallocated
+        if lost and removed > 0 and lost > max(0, length - layer.window + 1):
+            return False
+        window = getattr(layer, "sliding_window", None)
+        if window and removed > 0 and layer.get_seq_length() >= window and layer.keys.shape[-2] - removed < min(length, window - 1):
+            return False
+    return True
+
+
+def cache_memory_bytes(cache) -> int:
+    """ Bytes of the tokens the cache holds. The unused space of a preallocated one is not backed by memory. """
+    static, total = _static_layers(cache), 0
+    for layer in getattr(cache, "layers", ()) or ():
+        for tensor in (getattr(layer, "keys", None), getattr(layer, "values", None)):
+            if tensor is not None and hasattr(tensor, "numel") and hasattr(tensor, "element_size"):
+                size = int(tensor.numel() * tensor.element_size())
+                total += size * int(layer.cumulative_length) // layer.max_cache_len if static else size
+    return total

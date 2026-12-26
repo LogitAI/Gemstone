@@ -20,11 +20,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+import contextlib
 import gc
 import importlib
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -32,7 +34,7 @@ import threading
 import time
 
 from .engine import ModelBusy  # noqa: F401  (a load, or a request, that waited for a busy model; defined with the engine)
-
+from .models.gemma4_assistant import TOWER_PREFIXES, has_unused_towers
 
 @dataclass(frozen=True)
 class CatalogueEntry:
@@ -57,6 +59,31 @@ MODEL_ALIASES = {
     "qwen3:latest": "Qwen/Qwen3-0.6B",
     "qwen3:0.6b-fp16": "Qwen/Qwen3-0.6B",  # Ollama's unquantised tag; the weights are served as published
     "smollm2:135m": "HuggingFaceTB/SmolLM2-135M-Instruct",  # Ollama's smollm2:135m is the instruct model
+}
+
+
+@dataclass(frozen=True)
+class AssistantEntry:
+    """ A small model that drafts for a larger one (SPEC S1.18). """
+    hf_id: str
+    kind: str  # "autoregressive" or "diffusion"
+    download_size: int  # bytes of the files a pull fetches (weights, tokenizer, config), shown before a download
+
+
+GEMMA4_E2B_ASSISTANT = AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228)
+GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092)
+
+# The assistant models of a target, the preferred one first. They are used only when they are in the local
+# store: nothing downloads them but a pull by their own name.
+ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
+    "Qwen/Qwen3-4B": (
+        AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_519_182_365),
+        AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_861_665),
+    ),
+    "google/gemma-4-E2B-it": (GEMMA4_E2B_ASSISTANT,),
+    "google/gemma-4-E4B-it": (GEMMA4_E4B_ASSISTANT,),
+    "google/gemma-4-E2B-it-qat-mobile-transformers": (GEMMA4_E2B_ASSISTANT,),
+    "google/gemma-4-E4B-it-qat-mobile-transformers": (GEMMA4_E4B_ASSISTANT,),
 }
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
@@ -237,10 +264,11 @@ _DTYPE_BYTES = {"F64": 8, "I64": 8, "U64": 8, "F32": 4, "I32": 4, "U32": 4, "F16
                 "I16": 2, "U16": 2, "I8": 1, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1}
 
 
-def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int], str]:
+def safetensors_stats(path: Optional[str], not_loaded: Tuple[str, ...] = ()) -> Tuple[Optional[int], Optional[int], str]:
     """
     (parameter count, weight bytes, main dtype) of the `*.safetensors` files in a snapshot directory,
     read from their headers only (the first few kilobytes of each file). (None, None, "") if none.
+    Tensors whose names start with one of `not_loaded` do not count.
     """
     if not path or not os.path.isdir(path):
         return None, None, ""
@@ -258,7 +286,7 @@ def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int]
             continue
         found = True
         for key, tensor in header.items():
-            if key == "__metadata__" or not isinstance(tensor, dict):
+            if key == "__metadata__" or key.startswith(not_loaded) or not isinstance(tensor, dict):
                 continue
             count = 1
             for dim in tensor.get("shape", []):
@@ -272,16 +300,21 @@ def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int]
     return params, size, max(by_dtype, key=by_dtype.get) if by_dtype else ""
 
 
+GEMMA4_TEXT_AND_IMAGE = ("Gemma4ForConditionalGeneration", "Gemma4UnifiedForConditionalGeneration")
+
+
 def is_causal_lm(config: dict) -> bool:
     """
     Whether a `config.json` describes a causal language model, the only kind Gemstone chats with.
     Decided from the file alone, with no network and no model load: `architectures` names the
     class (`...ForCausalLM`, `...LMHeadModel`); without it, `model_type` must be one that
-    transformers' `AutoModelForCausalLM` maps.
+    transformers' `AutoModelForCausalLM` maps. Gemma 4 is published as a multimodal class that
+    chats in text too. Its drafters are named like causal models but cannot answer alone.
     """
     architectures = config.get("architectures")
     if isinstance(architectures, list) and architectures:
-        return any(isinstance(a, str) and a.endswith(("ForCausalLM", "LMHeadModel")) for a in architectures)
+        return any(isinstance(a, str) and not a.endswith("AssistantForCausalLM")
+                   and a.endswith(("ForCausalLM", "LMHeadModel", *GEMMA4_TEXT_AND_IMAGE)) for a in architectures)
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type:
         return False
@@ -314,6 +347,14 @@ def is_complete(path: str) -> bool:
 
 class UnsupportedModel(ValueError):
     """ A Hugging Face repository Gemstone cannot load (no safetensors weights); a pull refuses it (#119). """
+
+
+class NotEnoughSpace(Exception):
+    """ The disk has no room for a download, which was not started. """
+
+
+def _gigabytes(size: int) -> str:
+    return f"{size / 1e9:.1f} GB" if size >= 999_500_000 else f"{max(1, round(size / 1e6))} MB"
 
 
 @dataclass
@@ -358,11 +399,86 @@ class LocalModel:
         )
 
 
+class _Stopped(Exception):
+    """ Raised in a download whose reader went away. """
+
+
+def _abort_xet() -> None:
+    """ End the Xet downloads of this process. Xet ignores what its progress report raises, and goes on to the end. """
+    try:
+        from huggingface_hub.utils._xet import abort_xet_session
+    except ImportError:  # not a public name
+        return
+    abort_xet_session()
+
+
+_downloads = 0  # under way in this process
+_downloads_lock = threading.Lock()
+
+
+def _with_progress(download: Callable, interval: float = 0.5) -> Iterator[int]:
+    """
+    Run `download(tqdm_class)` on a thread and yield the bytes it has so far every `interval` seconds, new ones
+    or not, so that a reader can stop while the network hangs. Raises what it raised. Closing the iterator ends the
+    download at its next bytes, and waits a moment for that. A Xet download ends only when it is the one download
+    under way: Xet can end all of a process or none.
+    """
+    from huggingface_hub.utils import tqdm
+    completed, stopped, done, failure = [0], threading.Event(), threading.Event(), []
+
+    class Bar(tqdm):
+        def __init__(self, *args, **kwargs):
+            self.so_far = kwargs.get("initial") or 0  # of a download that goes on
+            super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            if stopped.is_set():
+                raise _Stopped()
+            self.so_far += n or 0
+            completed[0] = max(completed[0], int(self.so_far))  # Xet shows two bars for one file
+            return super().update(n)
+
+    def run():
+        try:
+            download(Bar)
+        except BaseException as e:
+            failure.append(e)
+        finally:
+            global _downloads
+            with _downloads_lock:
+                _downloads -= 1
+            done.set()
+
+    global _downloads
+    with _downloads_lock:
+        _downloads += 1
+    threading.Thread(target=run, name="gemstone-download", daemon=True).start()
+    try:
+        while not done.wait(interval):
+            yield completed[0]
+    finally:
+        stopped.set()
+        if not done.wait(0.5):
+            with _downloads_lock:
+                alone = _downloads == 1
+            if alone:
+                _abort_xet()
+            done.wait(5)
+    if failure:
+        raise failure[0]
+
+
 class HFStore:
-    """ The local Hugging Face cache (`HF_HOME`) as the model store. """
+    """
+    The local Hugging Face cache as the model store: `cache_dir` (a `hub` directory), or the default
+    cache of `HF_HOME` when None. The in-app engine passes the app's own directory (SPEC S3.1).
+    """
 
     # Safetensors headers by (repo id, snapshot path): a snapshot directory is named by its commit hash.
     _stats: Dict[Tuple[str, str], tuple] = {}
+
+    def __init__(self, cache_dir: Optional[str] = None):
+        self.cache_dir = cache_dir
 
     def list(self) -> List[LocalModel]:
         """ The complete causal-LM models in the cache; other repos (bert, vision, ...) are not chat models (#119). """
@@ -378,7 +494,7 @@ class HFStore:
     def delete(self, hf_id: str) -> bool:
         from huggingface_hub import scan_cache_dir
         try:
-            cache = scan_cache_dir()
+            cache = scan_cache_dir(self.cache_dir)
         except Exception:
             return False
         hashes = [rev.commit_hash for repo in cache.repos
@@ -392,18 +508,8 @@ class HFStore:
         for _ in self.download_iter(hf_id):
             pass
 
-    def download_iter(self, hf_id: str) -> Iterator[dict]:
-        """
-        Download the repository's `PULL_PATTERNS` files one by one, yielding Ollama pull progress
-        (`status`, `digest`, `total`, `completed`) before and after each file. The Hub reports file
-        sizes, so the progress is per file, not per byte.
-
-        Each file is fetched at the revision `main`, not at the commit hash: huggingface_hub writes
-        `refs/main` only for a named revision, and loading offline with the default revision
-        resolves through that ref. (`snapshot_download` would do the same but report no per-file
-        progress.) A push to `main` in the middle of a pull can leave the files in two snapshots;
-        `is_complete` then rejects the newest one and the next acquire fetches it whole.
-        """
+    def _pull_files(self, hf_id: str) -> List[Tuple[str, int, bool]]:
+        """ The files a pull of `hf_id` consists of: name, bytes, and whether the cache has it. Asks the Hub. """
         import huggingface_hub
         from huggingface_hub.errors import RepositoryNotFoundError
         try:
@@ -416,17 +522,59 @@ class HFStore:
             raise UnsupportedModel(
                 f"model '{hf_id}' has no *.safetensors weights, the only format Gemstone loads "
                 f"(it may ship .bin, GGUF or other weights): nothing was downloaded")
-        for name, size in files:
+        return [(name, size, isinstance(huggingface_hub.try_to_load_from_cache(
+            hf_id, name, cache_dir=self.cache_dir, revision=info.sha), str)) for name, size in files]
+
+    def _free_space(self) -> int:
+        """ The free bytes of the disk that the cache is on. """
+        from huggingface_hub import constants
+        path = os.path.abspath(self.cache_dir or constants.HF_HUB_CACHE)
+        while not os.path.exists(path):  # no download yet
+            path = os.path.dirname(path)
+        return shutil.disk_usage(path).free
+
+    def pull_plan(self, hf_id: str) -> dict:
+        """
+        What a pull of `hf_id` would do, in bytes: `size` of its files, `download_size` of those not in the cache,
+        `free_space` of the disk, and whether the model is `downloaded`. Raises as `download_iter` does.
+        """
+        files = self._pull_files(hf_id)
+        return dict(model=hf_id, size=sum(size for _, size, _ in files),
+                    download_size=sum(size for _, size, cached in files if not cached),
+                    free_space=self._free_space(), downloaded=self.get(hf_id) is not None)
+
+    def download_iter(self, hf_id: str) -> Iterator[dict]:
+        """
+        Download the repository's `PULL_PATTERNS` files one by one, yielding Ollama pull progress
+        (`status`, `digest`, `total`, `completed`) before and after each file, and twice a second while
+        its bytes arrive. Closing the iterator stops the download at its next bytes. Raises `NotEnoughSpace`
+        before the first file when the disk has no room for all that is missing.
+
+        Each file is fetched at the revision `main`, not at the commit hash: huggingface_hub writes
+        `refs/main` only for a named revision, and loading offline with the default revision
+        resolves through that ref. (`snapshot_download` would do the same but report no per-file
+        progress.) A push to `main` in the middle of a pull can leave the files in two snapshots;
+        `is_complete` then rejects the newest one and the next acquire fetches it whole.
+        """
+        import huggingface_hub
+        files = self._pull_files(hf_id)
+        needed, free = sum(size for _, size, cached in files if not cached), self._free_space()
+        if needed > free:
+            raise NotEnoughSpace(f"model '{hf_id}' needs {_gigabytes(needed)} of disk space and {_gigabytes(free)} "
+                                 f"is free: nothing was downloaded")
+        for name, size, _ in files:
             event = dict(status=f"pulling {name}", digest=name, total=size, completed=0)
             yield dict(event)
-            huggingface_hub.hf_hub_download(hf_id, name, revision="main")
+            with contextlib.closing(_with_progress(lambda bar: huggingface_hub.hf_hub_download(
+                    hf_id, name, revision="main", cache_dir=self.cache_dir, tqdm_class=bar))) as steps:
+                for completed in steps:
+                    yield {**event, "completed": min(completed, size)}
             yield {**event, "completed": size}
 
-    @staticmethod
-    def _repos() -> Iterable:
+    def _repos(self) -> Iterable:
         from huggingface_hub import scan_cache_dir
         try:
-            return [r for r in scan_cache_dir().repos if r.repo_type == "model"]
+            return [r for r in scan_cache_dir(self.cache_dir).repos if r.repo_type == "model"]
         except Exception:  # no cache yet
             return []
 
@@ -450,7 +598,7 @@ class HFStore:
             template = next((t.get("template", "") for t in template if t.get("name") == "default"), "")
         key = (repo.repo_id, path)  # the snapshot path holds the cache location and the revision hash
         if key not in HFStore._stats:
-            HFStore._stats[key] = safetensors_stats(path)
+            HFStore._stats[key] = safetensors_stats(path, TOWER_PREFIXES if has_unused_towers(config) else ())
         params, weight_bytes, dtype = HFStore._stats[key]
         return LocalModel(
             hf_id=repo.repo_id,
@@ -459,7 +607,7 @@ class HFStore:
             digest=rev.commit_hash,
             path=path,
             family=config.get("model_type", ""),
-            context_length=config.get("max_position_embeddings"),
+            context_length=(config.get("text_config") or config).get("max_position_embeddings"),
             chat_template=template if isinstance(template, str) else "",
             generation=_read_json(os.path.join(path, "generation_config.json")),
             parameter_count=params,
@@ -554,14 +702,35 @@ class AliasStore:
             raise
 
 
+def assistant_for(hf_id: str, store, speculation: str) -> Optional[AssistantEntry]:
+    """ The assistant model `hf_id` is loaded with: the first of its `ASSISTANTS` in the store, if drafting is not off. """
+    if speculation == "off":
+        return None
+    return next((a for a in ASSISTANTS.get(hf_id, ()) if store.get(a.hf_id) is not None), None)
+
+
+def assistant_options(hf_id: str, store, speculation: str) -> dict:
+    """ `assistant_for` as Engine keyword arguments. Says so when there is an assistant to pull. """
+    assistant = assistant_for(hf_id, store, speculation)
+    if assistant is not None:
+        return dict(assistant_model=assistant.hf_id, speculation=speculation)
+    if speculation != "off" and hf_id in ASSISTANTS:
+        first = ASSISTANTS[hf_id][0]
+        print(f"INFO:     Model {hf_id} runs without speculative decoding: pull {first.hf_id} "
+              f"({first.download_size / 1e9:.1f} GB) to use it")
+    return {}
+
+
 def load_engine(hf_id: str):
     """
     Load a model from the local cache only; /api/pull (or a first use of a catalogue model) is how
     a model gets there. The model class's context length and engine options apply.
     """
-    from .engine import Engine
+    from . import engine, settings
     cls = model_class_for(hf_id)
-    return Engine(hf_id, context_length=cls.context_length or None, local_files_only=True, **cls.engine_options)
+    return engine.Engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
+                         **{**assistant_options(hf_id, HFStore(), settings.speculation()),
+                            **settings.engine_options(cls.engine_options)})
 
 
 class ModelUnavailable(Exception):
@@ -591,6 +760,8 @@ class ModelUnavailable(Exception):
     @classmethod
     def from_error(cls, hf_id: str, error: BaseException) -> "ModelUnavailable":
         """ Classify a failure while fetching `hf_id`: offline or connection errors, else a failed download. """
+        if isinstance(error, NotEnoughSpace):
+            return cls(str(error), f"There is not enough disk space for model '{hf_id}'.", False)
         import httpx
         import requests
         from huggingface_hub import constants
@@ -664,11 +835,13 @@ class Registry:
     def __init__(self, loader: Optional[Callable[[str], object]] = None, store=None,
                  model_class: Optional[Callable[[str], type]] = None, *, max_loaded: Optional[int] = None,
                  max_memory: Optional[int] = None, load_timeout: Optional[float] = None,
-                 aliases: Optional[AliasStore] = None, close: Callable[[object], None] = close_engine):
+                 aliases: Optional[AliasStore] = None, close: Callable[[object], None] = close_engine,
+                 speculation: Optional[str] = None):
         """
         `max_loaded`, `max_memory` (bytes, 0 = no budget) and `load_timeout` (seconds) default to
         `GEMSTONE_MAX_LOADED_MODELS`, `GEMSTONE_MAX_MODEL_MEMORY` and `GEMSTONE_LOAD_TIMEOUT`.
-        `close` runs on an engine once it is unloaded.
+        `close` runs on an engine once it is unloaded. `speculation` (default `GEMSTONE_SPECULATION`) says
+        whether the loader takes assistant models along, whose memory is then part of a model's estimate.
         """
         self.loader = loader or load_engine
         self.store = store if store is not None else HFStore()
@@ -681,6 +854,7 @@ class Registry:
                              else _env("GEMSTONE_LOAD_TIMEOUT", parse_keep_alive, DEFAULT_LOAD_TIMEOUT))
         self.aliases = aliases if aliases is not None else AliasStore()
         self.close = close
+        self._speculation = speculation
         self._cond = threading.Condition()
         self._residents: Dict[str, Resident] = {}
         self._loading = False
@@ -691,6 +865,16 @@ class Registry:
         """ The derived model (`/api/copy`, `/api/create`) called `name`, or None. """
         key = alias_key(name)
         return self.aliases.get(key) if key else None
+
+    @property
+    def speculation(self) -> str:
+        from . import settings
+        return settings.speculation() if self._speculation is None else self._speculation
+
+    def assistants(self, hf_id: str) -> List[dict]:
+        """ The models that can draft for `hf_id`: `hf_id`, `kind`, `download_size` (bytes) and whether each is `downloaded`. """
+        return [dict(hf_id=a.hf_id, kind=a.kind, download_size=a.download_size,
+                     downloaded=self.store.get(a.hf_id) is not None) for a in ASSISTANTS.get(hf_id, ())]
 
     def resolve(self, name: str) -> str:
         """ A request's model name to a Hugging Face id, derived models included; LookupError if unknown. """
@@ -703,17 +887,20 @@ class Registry:
         """
         The models a request can name: Gemstone's catalogue, then every other model in the local
         store under its Hugging Face id, then the derived models whose weights are in the store.
-        Entries: `id`, `hf_id`, `model_name`, `model_description`.
+        Entries: `id`, `hf_id`, `model_name`, `model_description`, and `downloaded` except for a derived model,
+        which has no weights of its own.
         """
-        entries = [dict(id=name, hf_id=e.hf_id, model_name=e.model_name, model_description=e.model_description)
-                   for name, e in CATALOGUE.items()]
+        entries = [dict(id=name, hf_id=e.hf_id, model_name=e.model_name, model_description=e.model_description,
+                        downloaded=False) for name, e in CATALOGUE.items()]
         known = {e.hf_id for e in CATALOGUE.values()}
         local = set()
         for info in self.store.list():
             local.add(info.hf_id)
             if info.hf_id not in known:
                 entries.append(dict(id=info.hf_id, hf_id=info.hf_id, model_name=info.hf_id,
-                                    model_description=f"{info.hf_id} (Hugging Face)"))
+                                    model_description=f"{info.hf_id} (Hugging Face)", downloaded=True))
+        for entry in entries:
+            entry["downloaded"] = entry["hf_id"] in local
         for name, record in sorted(self.aliases.all().items()):
             if record.get("from") in local:
                 entries.append(dict(id=name, hf_id=record["from"], model_name=name,
@@ -770,6 +957,9 @@ class Registry:
             if info is None:
                 raise LookupError(f"model '{hf_id}' not found, try pulling it first")
             estimate = estimate_memory(info)
+            assistant = assistant_for(hf_id, self.store, self.speculation)
+            if assistant is not None:
+                estimate += estimate_memory(self.store.get(assistant.hf_id))
             with self._cond:
                 while (victims := self._victims_locked(estimate)) is None:
                     self._wait_locked(deadline, hf_id)
@@ -848,8 +1038,9 @@ class Registry:
 
     def loaded(self) -> List[dict]:
         """
-        The resident models for /api/ps: `hf_id`, `info`, `expires_at`, `size` (bytes) and `active`
-        (leases held), latest expiry first, as Ollama lists them.
+        The resident models for /api/ps: `hf_id`, `info`, `expires_at`, `size` (bytes), `active`
+        (leases held), and the engine's `device`, `quantization` (S1.17) and `speculation` (S1.18), latest
+        expiry first, as Ollama lists them.
         """
         with self._cond:
             entries = []
@@ -860,7 +1051,10 @@ class Registry:
                     expires = _iso(datetime.now(timezone.utc) + timedelta(seconds=r.keep_alive))
                 else:
                     expires = _iso(r.expires_at)
-                entries.append(dict(hf_id=r.hf_id, info=r.info, expires_at=expires, size=r.memory, active=r.active))
+                entries.append(dict(hf_id=r.hf_id, info=r.info, expires_at=expires, size=r.memory, active=r.active,
+                                    device=str(getattr(r.engine, "device", "cpu")),
+                                    quantization=getattr(r.engine, "quantization", None),
+                                    speculation=getattr(r.engine, "speculation", "off")))
         return sorted(entries, key=lambda e: e["expires_at"], reverse=True)  # stable: ties stay most recent first
 
     def _victims_locked(self, incoming: int, best_effort: bool = False) -> Optional[List[Resident]]:
@@ -955,7 +1149,19 @@ class Registry:
     def delete(self, hf_id: str) -> bool:
         """ Unload `hf_id` if resident (after its generations) and remove it from the store. """
         self.unload(hf_id)
+        self.unload_targets_of(hf_id)
         return self.store.delete(hf_id)
+
+    def unload_targets_of(self, assistant: str) -> None:
+        """
+        Unload the models that `assistant` drafts for (after their generations), after it came into the store or
+        before it leaves: an engine gets its drafter when it loads, so the next request loads it anew (SPEC S1.18).
+        """
+        if self.speculation == "off":
+            return
+        for target, assistants in ASSISTANTS.items():
+            if any(a.hf_id == assistant for a in assistants):
+                self.unload(target)
 
 
 registry = Registry()
