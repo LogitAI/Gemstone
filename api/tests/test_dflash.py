@@ -32,7 +32,7 @@ def save(weights, config, folder):
     from safetensors.numpy import save_file
 
     # Not `save_pretrained`: it calls `Tensor.nelement`, which torchnative does not have.
-    weights = {key: value.float().contiguous().numpy() for key, value in weights.items()}
+    weights = {key: (value.float() if value.is_floating_point() else value).contiguous().numpy() for key, value in weights.items()}
     save_file(weights, f"{folder}/model.safetensors", metadata={"format": "pt"})
     with open(f"{folder}/config.json", "w") as f:
         json.dump(config, f)

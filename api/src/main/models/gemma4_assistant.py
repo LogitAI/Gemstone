@@ -3,6 +3,7 @@ Gemma 4 (SPEC S1.18, #307): its language model without the vision and audio towe
 (`google/gemma-4-*-it-assistant`). transformers has the models and the drafting loop. This module makes them
 work together where the supported releases do not.
 """
+import re
 from contextlib import contextmanager
 
 MODEL_TYPES = ("gemma4_assistant", "gemma4_unified_assistant")
@@ -18,10 +19,26 @@ def is_gemma4_assistant(config: dict) -> bool:
 
 def has_unused_towers(config: dict) -> bool:
     """
-    Whether `text_only` leaves towers out. Not for a checkpoint that is quantised already
-    (`google/gemma-4-*-qat-mobile-transformers`): its settings go by the names of the whole model's modules.
+    Whether `text_only` leaves towers out. Of the checkpoints that are quantised already, only for Google's own
+    (`google/gemma-4-*-qat-mobile-transformers`): settings go by the names of the whole model's modules, and
+    these are the ones `_text_quantization` knows how to rename.
     """
-    return config.get("model_type") == "gemma4" and bool(config.get("text_config")) and not config.get("quantization_config")
+    quantization = config.get("quantization_config")
+    return (config.get("model_type") == "gemma4" and bool(config.get("text_config"))
+            and (not quantization or quantization.get("quant_method") == "gemma"))
+
+
+def _text_quantization(settings: dict) -> dict:
+    """ The settings of a whole model's checkpoint, by the names its modules have in the language model alone. """
+    def renamed(pattern):
+        return re.sub(r"(model\\?\.)?language_model(\\?\.)", r"model\2", pattern)
+
+    settings = dict(settings)
+    if settings.get("module_quant_configs"):
+        settings["module_quant_configs"] = {renamed(k): v for k, v in settings["module_quant_configs"].items()}
+    if settings.get("modules_to_not_convert"):
+        settings["modules_to_not_convert"] = [renamed(name) for name in settings["modules_to_not_convert"]]
+    return settings
 
 
 def text_only(config: dict) -> dict:
@@ -34,7 +51,10 @@ def text_only(config: dict) -> dict:
         return {}
     from transformers import Gemma4TextConfig
 
-    return dict(config=Gemma4TextConfig.from_dict(config["text_config"]), key_mapping=TEXT_KEY_MAPPING)
+    text = dict(config["text_config"])
+    if config.get("quantization_config"):
+        text["quantization_config"] = _text_quantization(config["quantization_config"])
+    return dict(config=Gemma4TextConfig.from_dict(text), key_mapping=TEXT_KEY_MAPPING)
 
 
 def _kv_sharing_modes(config) -> list:
