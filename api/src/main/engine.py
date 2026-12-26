@@ -23,7 +23,7 @@ import random
 import threading
 import time
 
-from .kv_cache import growing_cache, static_cache, takes_static_cache
+from .kv_cache import cache_argument, growing_cache, static_cache, takes_static_cache
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing
 
 
@@ -179,7 +179,7 @@ class Engine:
         check_device(device)
         phases.mark("import")
         hub_kwargs = dict(revision=revision, cache_dir=cache_dir, local_files_only=local_files_only)
-        model_kwargs = dict(hub_kwargs)
+        model_kwargs = dict(hub_kwargs, **NO_HUB_CODE)
         if dtype is not None:
             model_kwargs["dtype"] = dtype
         if quantization is not None:
@@ -455,13 +455,13 @@ class Engine:
             model = self._compiled if self._compiled is not None and not kwargs else self.model
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
             if model is not self.model:
-                generation_kwargs["past_key_values"] = static_cache(model, prompt_length + max_new_tokens, past_kv)
+                generation_kwargs[cache_argument()] = static_cache(model, prompt_length + max_new_tokens, past_kv)
             if session_kv is not None:
                 generation_kwargs["return_dict_in_generate"] = True
                 generation_kwargs["use_cache"] = True
                 if past_kv is not None and model is self.model:
                     past_kv = growing_cache(model, past_kv)
-                    generation_kwargs["past_key_values"] = past_kv
+                    generation_kwargs[cache_argument()] = past_kv
             if temperature > 0:
                 generation_kwargs.update(logits_processor=LogitsProcessorList([_ExclusiveSampler(
                     temperature=float(temperature),
@@ -478,13 +478,13 @@ class Engine:
 
             def run():
                 try:
-                    drafting = "assistant_model" in generation_kwargs and "past_key_values" in generation_kwargs
+                    drafting = "assistant_model" in generation_kwargs and cache_argument() in generation_kwargs
                     with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext(), \
                             _assistant_kv(self.model, generation_kwargs.get("assistant_model")):
                         result = model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
-                        past = getattr(result, "past_key_values", None)
+                        past = getattr(result, cache_argument(), None)
                         if sequences is not None and past is not None:
                             session_kv.store(self.model_id, sequences[0].tolist(), past)
                             from .settings import Session
@@ -556,7 +556,7 @@ def _only_uncached_input(model):
     """
     def trim(_, args, kwargs):
         ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
-        cache = kwargs["cache"] if "cache" in kwargs else kwargs.get("past_key_values")  # renamed in transformers 5.24
+        cache = kwargs.get(cache_argument())
         if ids is None or cache is None or positions is None:
             return None
         new = int(positions.flatten()[-1]) + 1 - int(cache.get_seq_length())
@@ -600,7 +600,7 @@ def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[i
         raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
     if AutoTokenizer.from_pretrained(assistant_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
         raise ValueError(f"The drafter {assistant_model} does not have the target's vocabulary.")
-    loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **hub_kwargs)
+    loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **NO_HUB_CODE, **hub_kwargs)
     own, known = (model.config.get_text_config().vocab_size for model in (loaded, target))
     if own > known:
         raise ValueError(f"The drafter {assistant_model} can propose {own} token ids, the target knows {known}.")
@@ -656,7 +656,7 @@ def _load_dflash_assistant(assistant_model: str, config: dict, num_assistant_tok
     config.block_size = num_assistant_tokens + 1  # the last accepted token comes first in a block
     loaded, report = Qwen3AssistantModel.from_pretrained(
         assistant_model, config=config, dtype=target.dtype, key_mapping=DFLASH_KEY_MAPPING, output_loading_info=True,
-        use_safetensors=True, **hub_kwargs)
+        use_safetensors=True, **NO_HUB_CODE, **hub_kwargs)
     wrong = {kind: sorted(map(str, report[kind])) for kind in ("missing_keys", "unexpected_keys", "mismatched_keys") if report[kind]}
     if wrong:
         raise ValueError(f"The tensors of {assistant_model} do not match a DFlash assistant: {wrong}.")
@@ -692,6 +692,8 @@ def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
 
 
 SPECULATION = ("off", "on", "auto")
+# From 5.25 transformers by default replaces layers with kernels: code it looks up on the Hub and runs.
+NO_HUB_CODE = dict(use_kernels=False)
 
 
 class _DraftSpeeds:

@@ -105,12 +105,13 @@ def test_websocket_reuses_session_kv_prefix_across_turns(client, engine, monkeyp
     # on the session, crops it to the longest common prefix with the next turn's prompt tokens, and
     # prefills only the suffix while producing the same greedy reply as a fresh generation.
     from api.src.main import settings
+    from api.src.main.kv_cache import cache_argument
 
     prefilled = []
     original_prefill = engine.model._prefill
 
     def recording_prefill(input_ids, generation_config, model_kwargs, *args, **kwargs):
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get(cache_argument())
         past_len = cache.get_seq_length() if cache is not None else 0
         prefilled.append((past_len, input_ids.shape[1] - past_len))
         return original_prefill(input_ids, generation_config, model_kwargs, *args, **kwargs)
