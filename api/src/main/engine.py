@@ -24,6 +24,7 @@ import threading
 import time
 
 from .kv_cache import growing_cache, static_cache, takes_static_cache
+from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing
 
 
 logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
@@ -163,9 +164,9 @@ class Engine:
         `queue_timeout` (seconds, default `GEMSTONE_QUEUE_TIMEOUT` or 300; 0 or negative: no limit) is
         how long a request waits for the model, behind an exclusive generation or for one to finish,
         before it fails with `ModelBusy`.
-        `assistant_model` is a smaller model with the same vocabulary, or a DFlash block-diffusion drafter
-        made for this model. It proposes blocks of `num_assistant_tokens` tokens (default: 4, or as many as the
-        DFlash drafter was trained for) for the requests that ask for it (`draft=True`, SPEC S1.18).
+        `assistant_model` is a smaller model with the same vocabulary, or a drafter made for this model: a
+        DFlash one or Gemma 4's own. It proposes blocks of `num_assistant_tokens` tokens (default: 4, or what the
+        drafter was made for) for the requests that ask for it (`draft=True`, SPEC S1.18).
         `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
         request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
         `compiled=False` keeps torchnative from compiling the model for the exclusive path in the background.
@@ -189,6 +190,7 @@ class Engine:
         phases.mark("tokenizer")
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
+        repair_kv_sharing()
         model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
         phases.mark("weights")
         self.model = model.to(device).eval()
@@ -203,7 +205,7 @@ class Engine:
         self._speeds = _DraftSpeeds()
         self.quantization = quantization
         self.chat_template = chat_template
-        self.context_length = context_length or getattr(self.model.config, "max_position_embeddings", None)
+        self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
@@ -481,7 +483,8 @@ class Engine:
             def run():
                 try:
                     drafting = "assistant_model" in generation_kwargs and "past_key_values" in generation_kwargs
-                    with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext():
+                    with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext(), \
+                            _assistant_kv(self.model, generation_kwargs.get("assistant_model")):
                         result = model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
@@ -539,6 +542,13 @@ def _compile_in_background(model):
     return in_background(model) if takes_static_cache(model) else None
 
 
+def _assistant_kv(model, assistant_model):
+    """ What a drafter that reads the target's keys and values needs around `generate`; nothing for the others. """
+    if assistant_model is None or assistant_model.config.model_type not in GEMMA4_ASSISTANTS:
+        return nullcontext()
+    return only_accepted_kv(model, assistant_model)
+
+
 @contextmanager
 def _only_uncached_input(model):
     """
@@ -549,7 +559,8 @@ def _only_uncached_input(model):
     does not hold is new. A forward that is right already is left alone.
     """
     def trim(_, args, kwargs):
-        ids, positions, cache = (kwargs.get(name) for name in ("input_ids", "position_ids", "past_key_values"))
+        ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
+        cache = kwargs["cache"] if "cache" in kwargs else kwargs.get("past_key_values")  # renamed in transformers 5.24
         if ids is None or cache is None or positions is None:
             return None
         new = int(positions.flatten()[-1]) + 1 - int(cache.get_seq_length())
@@ -583,21 +594,46 @@ def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[i
         config = {}  # No config: reading it as an autoregressive model below says what is missing.
     if is_dflash(config):
         return _load_dflash_assistant(assistant_model, config, num_assistant_tokens, target, hub_kwargs)
+    gemma4 = is_gemma4_assistant(config)
+    if gemma4:
+        _check_gemma4_assistant(assistant_model, config, target)
+        if num_assistant_tokens is None:  # the length its authors chose
+            num_assistant_tokens = _assistant_tokens_of(assistant_model, hub_kwargs)
     num_assistant_tokens = 4 if num_assistant_tokens is None else num_assistant_tokens
     if num_assistant_tokens < 1:
         raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
     if AutoTokenizer.from_pretrained(assistant_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
         raise ValueError(f"The drafter {assistant_model} does not have the target's vocabulary.")
     loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **hub_kwargs)
-    if loaded.config.vocab_size > target.config.vocab_size:
-        raise ValueError(f"The drafter {assistant_model} can propose {loaded.config.vocab_size} token ids, "
-                         f"the target knows {target.config.vocab_size}.")
+    own, known = (model.config.get_text_config().vocab_size for model in (loaded, target))
+    if own > known:
+        raise ValueError(f"The drafter {assistant_model} can propose {own} token ids, the target knows {known}.")
     generation_config = loaded.generation_config
     generation_config.num_assistant_tokens = num_assistant_tokens
     # A fixed block: transformers would otherwise change its length, or cut it where the assistant is unsure.
     generation_config.num_assistant_tokens_schedule = "constant"
     generation_config.assistant_confidence_threshold = 0.0
     return loaded.to(target.device).eval()
+
+
+def _check_gemma4_assistant(assistant_model: str, config: dict, target) -> None:
+    """ A `ValueError` if this Gemma 4 drafter was made for another target. It reads the target's keys and values. """
+    goal = target.config.get_text_config()
+    if target.config.model_type not in TARGET_MODEL_TYPES:
+        raise ValueError(f"The drafter {assistant_model} was made for a Gemma 4 model, not for {target.config.model_type}.")
+    if config.get("backbone_hidden_size") != goal.hidden_size:
+        raise ValueError(f"The drafter {assistant_model} was made for another target: "
+                         f"hidden size {config.get('backbone_hidden_size')}, not {goal.hidden_size}.")
+
+
+def _assistant_tokens_of(assistant_model: str, hub_kwargs: Dict[str, Any]) -> Optional[int]:
+    """ The block length a drafter's own `generation_config.json` asks for, if it has one. """
+    from transformers import GenerationConfig
+
+    try:
+        return GenerationConfig.from_pretrained(assistant_model, **hub_kwargs).num_assistant_tokens
+    except OSError:
+        return None
 
 
 def _load_dflash_assistant(assistant_model: str, config: dict, num_assistant_tokens: Optional[int], target, hub_kwargs: Dict[str, Any]):
@@ -647,6 +683,7 @@ def memory_bytes(model, kv_cache_tokens: int = 0) -> int:
     config = getattr(model, "config", None)
     if not kv_cache_tokens or config is None:
         return weights
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
     layers = getattr(config, "num_hidden_layers", None)
     heads = getattr(config, "num_attention_heads", None)
     kv_heads = getattr(config, "num_key_value_heads", None) or heads

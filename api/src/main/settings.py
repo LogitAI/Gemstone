@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from .kv_cache import cache_length, cache_memory_bytes, rewind
+from .kv_cache import cache_length, can_rewind, cache_memory_bytes, rewind
 from .models.config import time_prefix
 
 logger = logging.getLogger("gemstone.session")
@@ -148,6 +148,9 @@ class SessionKVCache:
             common += 1
         if common <= 0:
             self.clear()
+            return None
+        if not can_rewind(self.past_key_values, common):
+            self.clear()  # the whole prompt is read again
             return None
         if self.seq_length() > common:
             rewind(self.past_key_values, common)

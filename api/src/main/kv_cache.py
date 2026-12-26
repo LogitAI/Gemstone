@@ -64,6 +64,19 @@ def rewind(cache, length: int) -> None:
         cache.crop(-(cache_length(cache) - length))
 
 
+def can_rewind(cache, length: int) -> bool:
+    """
+    Whether `rewind` to `length` leaves every layer what it needs. A sliding-window layer drops the tokens
+    that left its window, so once it is full nothing behind them can be brought back.
+    """
+    removed = cache_length(cache) - length
+    for layer in getattr(cache, "layers", ()):
+        window = getattr(layer, "sliding_window", None)
+        if window and removed > 0 and layer.get_seq_length() >= window and layer.keys.shape[-2] - removed < min(length, window - 1):
+            return False
+    return True
+
+
 def cache_memory_bytes(cache) -> int:
     """ Bytes of the tokens the cache holds. The unused space of a preallocated one is not backed by memory. """
     static, total = _static_layers(cache), 0

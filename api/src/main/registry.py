@@ -75,6 +75,8 @@ ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
         AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_503_300_328),
         AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_860_568),
     ),
+    "google/gemma-4-E2B-it": (AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 157_565_344),),
+    "google/gemma-4-E4B-it": (AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 159_138_208),),
 }
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
@@ -290,16 +292,21 @@ def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int]
     return params, size, max(by_dtype, key=by_dtype.get) if by_dtype else ""
 
 
+GEMMA4_TEXT_AND_IMAGE = ("Gemma4ForConditionalGeneration", "Gemma4UnifiedForConditionalGeneration")
+
+
 def is_causal_lm(config: dict) -> bool:
     """
     Whether a `config.json` describes a causal language model, the only kind Gemstone chats with.
     Decided from the file alone, with no network and no model load: `architectures` names the
     class (`...ForCausalLM`, `...LMHeadModel`); without it, `model_type` must be one that
-    transformers' `AutoModelForCausalLM` maps.
+    transformers' `AutoModelForCausalLM` maps. Gemma 4 is published as a multimodal class that
+    chats in text too. Its drafters are named like causal models but cannot answer alone.
     """
     architectures = config.get("architectures")
     if isinstance(architectures, list) and architectures:
-        return any(isinstance(a, str) and a.endswith(("ForCausalLM", "LMHeadModel")) for a in architectures)
+        return any(isinstance(a, str) and not a.endswith("AssistantForCausalLM")
+                   and a.endswith(("ForCausalLM", "LMHeadModel", *GEMMA4_TEXT_AND_IMAGE)) for a in architectures)
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type:
         return False
@@ -482,7 +489,7 @@ class HFStore:
             digest=rev.commit_hash,
             path=path,
             family=config.get("model_type", ""),
-            context_length=config.get("max_position_embeddings"),
+            context_length=(config.get("text_config") or config).get("max_position_embeddings"),
             chat_template=template if isinstance(template, str) else "",
             generation=_read_json(os.path.join(path, "generation_config.json")),
             parameter_count=params,

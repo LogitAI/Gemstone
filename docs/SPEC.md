@@ -52,7 +52,7 @@ with every change since. S1.11–S1.16 and S3.4 also record the maintainer's dec
 - `GET /api/models` returns the models the registry (S1.14) knows, keyed by id, each with
   `model_name` and `model_description` (and `assistants` where S1.18 names some): Gemstone's catalogue, `qwen3` and `default` (an alias of
   `qwen3`), then every other causal-LM model in the local store under its Hugging Face id (S1.14:
-  bert, vision and other non-causal repos in the cache are not listed, #119), and the derived models
+  bert, vision and other non-causal repos in the cache are not listed, #119; Gemma 4 is, for its text), and the derived models
   of listed ones. `GET /v1/models` lists the same ids (S1.10). (`llama3` was removed with the GGUF
   backend, #84.)
 - Code: `api/src/main/registry.py` (`CATALOGUE`, `Registry.models`), `api/src/main/server.py`
@@ -831,6 +831,18 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - A DFlash drafter is refused with a `ValueError` when its hidden size, vocabulary size or number of target
   layers differs from the target's, when its config lacks a needed entry or has a layer without full
   attention, or when its tensors do not match.
+- Gemma 4's own drafters (`google/gemma-4-*-it-assistant`, `model_type` `gemma4_assistant`) are transformers'
+  `Gemma4AssistantForCausalLM`, drafted with by transformers' own loop. Such a drafter has no keys and values
+  itself: it reads those of the target's last full and last sliding-window layer, and starts from the target's
+  last hidden state, so it reads no prompt. `num_assistant_tokens` defaults to the checkpoint's
+  `generation_config.json` (6 for E2B and E4B). It is refused with a `ValueError` for a target that is not a Gemma
+  4 model or has another hidden size. `api/src/main/models/gemma4_assistant.py` holds what transformers lacks:
+  - 5.23.0 cannot build these drafters ("The set of layer types producing a cache is different ..."), and gives them
+    nothing from a target without shared layers. Repaired when a model is loaded; 5.24.0 repaired it upstream.
+  - In every release up to 5.27.1, after a block is rejected in part the drafter reads the keys and values of
+    one rejected token, and of all rejected ones once the sliding window (512 tokens) is full. The reply is right
+    all the same. The engine gives it the accepted tokens only. What this gains in accepted tokens is not measured.
+  Tested with transformers 5.22.0, 5.23.0, 5.24.1 and 5.27.1; the drafting loop of 5.19.0 fails with this drafter.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
 - `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without
@@ -857,7 +869,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
   is the `speculation` of every engine the registry loads (S1.14), `inapp.configure(speculation=)` that of the
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
   for `Qwen/Qwen3-4B` `Qwen/Qwen3-0.6B`, then the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, which had fewer
-  tokens accepted per pass in the measurement on #309, above all in Korean.
+  tokens accepted per pass in the measurement on #309, above all in Korean. For `google/gemma-4-E2B-it` and
+  `google/gemma-4-E4B-it` it is the drafter made for each. The drafters are not listed as models to chat with.
 - **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
   pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
   `assistants` with `hf_id`, `kind`, `download_size` (bytes) and `downloaded`. A drafter that will be loaded counts
@@ -871,6 +884,9 @@ alone (stage A); drafting inside the batch is decided after measuring.
   replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
   the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
   accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+- A model with sliding-window layers (Gemma 4) keeps in its session cache only the last tokens of those
+  layers. Once the window is full, tokens cannot be taken back: a turn whose prompt does not go on exactly where the
+  cache ends reads the whole prompt again (`kv_cache.can_rewind`). Before, such a turn failed.
 - With a session cache (S1.4) only the target's cache is kept, cropped to the accepted tokens. The
   drafter reads the prompt again on every turn. transformers 5.23 passes the whole prompt in the first
   drafted forward even when the cache holds part of it; the engine trims that input. A DFlash drafter needs the
@@ -886,7 +902,9 @@ Measured once with the real checkpoints for `Qwen/Qwen3-4B` (#309, 2026-12-26; M
 replies of 48 tokens): 3.0 tokens per target pass with the DFlash drafter, 3.4 with `Qwen/Qwen3-0.6B`, and no
 overall gain in speed with either on that CPU (4.4 tok/s without a drafter, 1.7 and 4.4 with them).
 
-Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_speculation_settings.py`,
+Gemma 4's drafter has run with tiny random models only, on PyTorch; its speed and acceptance are not measured.
+
+Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/test_gemma4_assistant.py`, `api/tests/test_speculation_settings.py`,
 `api/tests/test_hand_over.py`.
 
 ---
