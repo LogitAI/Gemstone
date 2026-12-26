@@ -887,6 +887,10 @@ alone (stage A); drafting inside the batch is decided after measuring.
   replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
   the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
   accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+- A Gemma 4 checkpoint with vision and audio towers (`model_type` `gemma4`: E2B, E4B) loads as its language model
+  alone (`Gemma4ForCausalLM`), and its memory estimate (S1.14) leaves the towers out: 0.95 GB in bf16, with what
+  joins them to the language model. A pull still downloads them, as the checkpoint is one file. `gemma4_unified` models
+  and checkpoints that are quantised already load whole.
 - A model with sliding-window layers (Gemma 4) keeps in its session cache only the last tokens of those
   layers. Once the window is full, tokens cannot be taken back: a turn whose prompt does not go on exactly where the
   cache ends reads the whole prompt again (`kv_cache.can_rewind`). Before, such a turn failed.

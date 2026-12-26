@@ -24,7 +24,7 @@ import threading
 import time
 
 from .kv_cache import cache_argument, growing_cache, static_cache, takes_static_cache
-from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing
+from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
 logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
@@ -174,7 +174,7 @@ class Engine:
         if speculation not in SPECULATION:
             raise ValueError(f"speculation must be one of {', '.join(SPECULATION)}, got {speculation!r}.")
         phases = _PhaseTimer()
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedConfig
 
         check_device(device)
         phases.mark("import")
@@ -191,6 +191,7 @@ class Engine:
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
         repair_kv_sharing()
+        model_kwargs.update(text_only(PreTrainedConfig.get_config_dict(model_id, **hub_kwargs)[0]))
         model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
         phases.mark("weights")
         self.model = model.to(device).eval()

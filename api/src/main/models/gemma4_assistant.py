@@ -1,15 +1,40 @@
 """
-Gemma 4's own drafters (`google/gemma-4-*-it-assistant`, SPEC S1.18, #307). transformers has the model and
-its drafting loop. This module makes the two work together where the supported releases do not.
+Gemma 4 (SPEC S1.18, #307): its language model without the vision and audio towers, and its own drafters
+(`google/gemma-4-*-it-assistant`). transformers has the models and the drafting loop. This module makes them
+work together where the supported releases do not.
 """
 from contextlib import contextmanager
 
 MODEL_TYPES = ("gemma4_assistant", "gemma4_unified_assistant")
+# The tensors of the towers and of what joins them to the language model, and where the rest goes without them.
+TOWER_PREFIXES = ("model.vision_tower.", "model.audio_tower.", "model.embed_vision.", "model.embed_audio.")
+TEXT_KEY_MAPPING = {r"^model\.language_model\.": "model."}
 TARGET_MODEL_TYPES = ("gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text")
 
 
 def is_gemma4_assistant(config: dict) -> bool:
     return config.get("model_type") in MODEL_TYPES
+
+
+def has_unused_towers(config: dict) -> bool:
+    """
+    Whether `text_only` leaves towers out. Not for a checkpoint that is quantised already
+    (`google/gemma-4-*-qat-mobile-transformers`): its settings go by the names of the whole model's modules.
+    """
+    return config.get("model_type") == "gemma4" and bool(config.get("text_config")) and not config.get("quantization_config")
+
+
+def text_only(config: dict) -> dict:
+    """
+    What `from_pretrained` needs besides the name to load a Gemma 4 checkpoint's language model alone, for a
+    `config.json` that describes one with vision and audio towers; nothing for any other. Gemstone chats in
+    text, and the towers of E2B and E4B take 0.95 GB in the checkpoint's own dtype.
+    """
+    if not has_unused_towers(config):
+        return {}
+    from transformers import Gemma4TextConfig
+
+    return dict(config=Gemma4TextConfig.from_dict(config["text_config"]), key_mapping=TEXT_KEY_MAPPING)
 
 
 def _kv_sharing_modes(config) -> list:
