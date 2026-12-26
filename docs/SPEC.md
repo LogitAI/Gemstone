@@ -842,7 +842,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
 - Gemma 4's own drafters (`google/gemma-4-*-it-assistant`, `model_type` `gemma4_assistant`) are transformers'
   `Gemma4AssistantForCausalLM`, drafted with by transformers' own loop. Such a drafter has no keys and values
   itself: it reads those of the target's last full and last sliding-window layer, and starts from the target's
-  last hidden state, so it reads no prompt. `num_assistant_tokens` defaults to the checkpoint's
+  last hidden state, so it reads no prompt. `num_assistant_tokens` defaults to 2 on a CPU, where a
+  drafted token costs about a quarter of a pass, right or wrong (E4B on an M1, torchnative#623), and elsewhere to the checkpoint's
   `generation_config.json` (6 for E2B and E4B). It is refused with a `ValueError` for a target that is not a Gemma
   4 model or has another hidden size. `api/src/main/models/gemma4_assistant.py` holds what transformers lacks:
   - 5.23.0 cannot build these drafters ("The set of layer types producing a cache is different ..."), and gives them
@@ -859,10 +860,17 @@ alone (stage A); drafting inside the batch is decided after measuring.
   - `off` (default): never.
   - `on`: a request that finds the model free drafts. A request that finds the model busy joins the
     batch as before, and ends the drafting of the one that runs (hand-over, below).
-  - `auto`: as `on`, but only while drafting is the faster way on this machine. The engine times replies that had
-    the model to themselves and are at least 16 tokens long, from their first chunk to their last: first one
-    without the drafter, then one with it. It takes the faster way from then on and sends every 16th request
-    the other way to measure again.
+  - `auto`: as `on`, but only where drafting is the faster way. The engine times a reply without the drafter first,
+    from its first chunk to its last, one that had the model to itself and is at least 16 tokens long. From then on
+    every request drafts, and one that is slower than that over at least 16 tokens goes on without the drafter, on
+    the same cache, to its end: how many tokens are accepted depends on the text. After two such replies in a row
+    the next 2 requests do not draft, after three 6, after more 14; a reply that drafts to its end resets that.
+    Every 16th request runs without the drafter, to time it again, and the times start anew when the compiled
+    model takes over (S1.11). transformers' `num_assistant_tokens_schedule` cannot do this: it never goes below
+    one drafted token, and Gemma 4's drafting does not read it. `on` and `draft=True` always draft to the end.
+- **With the compiled model.** Where torchnative can compile the check of the drafted tokens
+  (`in_background(model, assistant_model=)`, torchnative#623), a drafting request takes the compiled model once it is
+  ready, as other requests do (S1.11). A DFlash drafter, and an older torchnative, draft on the uncompiled model.
 - **Hand-over.** When a request waits to join the batch while another one drafts, the drafting one stops at the
   end of its block, joins the batch with the tokens accepted so far and goes on there, without its drafter, to
   its end. The second request waits for one block and not for a whole reply. The first keeps the model through

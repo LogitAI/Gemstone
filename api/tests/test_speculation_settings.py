@@ -187,22 +187,31 @@ def test_only_a_request_that_finds_the_model_free_drafts(tiny, drafts):  # noqa:
     assert answers == [False]
 
 
-def test_auto_measures_both_ways_first(tiny, drafts):  # noqa: F811
+def test_auto_times_a_reply_without_the_drafter_first(tiny, drafts):  # noqa: F811
     assert drafts("auto", max_new_tokens=8) is False  # too short to count
+    assert tiny._speeds.plain() is None
     assert [drafts("auto"), drafts("auto")] == [False, True]
-    speeds = tiny._speeds._speeds
-    assert set(speeds) == {False, True} and all(speed > 0 for speed in speeds.values())
-    for faster in (True, False):
-        speeds.update({faster: 1e9, not faster: 1.0})
-        assert drafts("auto") is faster
-        speeds.update({faster: 1e9, not faster: 1.0})
+    assert tiny._speeds.plain() > 0
 
 
-def test_auto_tries_the_slower_way_again_now_and_then():
+def test_auto_drafts_again_after_a_reply_it_slowed_down():
     speeds = engine_module._DraftSpeeds()
-    speeds._speeds = {False: 10.0, True: 20.0}
-    choices = [speeds.drafting_is_next() for _ in range(32)]
-    assert choices == ([True] * 15 + [False]) * 2
+    speeds._plain = 10.0
+    asked = lambda n: [speeds.drafting_is_next() for _ in range(n)]  # noqa: E731
+    assert asked(32) == ([True] * 15 + [False]) * 2
+    speeds._requests = 0
+    speeds.drafted(True)
+    assert asked(1) == [True]  # another text may do better
+    speeds.drafted(True)
+    assert asked(3) == [False, False, True]
+    speeds.drafted(True)
+    assert asked(7) == [False] * 6 + [True]
+    speeds.drafted(False)
+    speeds.drafted(True)
+    assert asked(1) == [True]
+    for _ in range(9):
+        speeds.drafted(True)
+    assert speeds._resting == 14
 
 
 def test_a_reply_that_shared_the_model_is_not_timed():
@@ -213,7 +222,30 @@ def test_a_reply_that_shared_the_model_is_not_timed():
         for _ in range(40):
             time.sleep(0.001)
             yield "w "
-    assert "".join(speeds.timed(chunks(), True, tokenizer, lambda: False)) == "w " * 40
-    assert speeds._speeds == {}
-    list(speeds.timed(chunks(), True, tokenizer, lambda: True))
-    assert 0 < speeds._speeds[True] < 1000
+    assert "".join(speeds.timed(chunks(), tokenizer, lambda: False)) == "w " * 40
+    assert speeds.plain() is None
+    list(speeds.timed(chunks(), tokenizer, lambda: True))
+    assert 0 < speeds.plain() < 1000
+
+
+def test_a_reply_is_given_up_only_when_it_is_slower(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(engine_module.time, "perf_counter", lambda: clock[0])
+    for seconds, expected in ((0.15, None), (0.25, 26)):  # two tokens a block, against ten a second
+        pace, at = engine_module._Pace(10.0), None
+        clock[0] = 0.0
+        for length in range(10, 60, 2):
+            if pace.gives_up(length):
+                assert at is None, "given up twice"
+                at = length
+            clock[0] += seconds
+        assert (at, pace.gave_up, pace.known) == (expected, expected is not None, True)
+
+
+def test_the_speeds_start_anew_with_the_compiled_model():
+    speeds = engine_module._DraftSpeeds()
+    speeds._plain = 10.0
+    speeds.are_of(False)
+    assert speeds.plain() == 10.0
+    speeds.are_of(True)
+    assert speeds.plain() is None and not speeds.drafting_is_next()
