@@ -11,7 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from api.src.main.kv_cache import cache_length, cache_memory_bytes, growing_cache, rewind, static_cache, takes_static_cache
+from api.src.main import kv_cache
+from api.src.main.kv_cache import (
+    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, static_cache, takes_static_cache,
+)
 from api.src.main.settings import SessionKVCache
 
 from .conftest import CHAT_TEMPLATE, TEST_MODEL, ALLOW_DOWNLOAD, capability_skip_reason, is_torchnative
@@ -53,8 +56,14 @@ class _Uncompiled:
 
 
 @pytest.fixture
-def stand_in(engine):
-    """ The engine with a copy of its own model where the compiled one would be. """
+def stand_in(engine, monkeypatch):
+    """
+    The engine with a copy of its own model where the compiled one would be, on transformers' cache:
+    torchnative's grows by the hand of the compiled model.
+    """
+    from transformers.cache_utils import StaticCache
+
+    monkeypatch.setattr(kv_cache, "_new_static", lambda model, room: StaticCache(config=model.config, max_cache_len=room))
     held, engine._compiled = engine._compiled, copy.copy(engine.model)
     engine._compiled.torchnative_compile = {"background": SimpleNamespace(busy=nullcontext, ready=True)}
     yield engine
@@ -129,6 +138,62 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
             assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+
+
+@pytest.mark.torchnative_only
+def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_path):
+    """ Gemma 4 (tiny, random weights, a window of 8 tokens), through both kinds of cache and rewinds. """
+    import torch
+    from api.src.main.engine import Engine
+
+    from .test_gemma4_assistant import WINDOW, make_target
+
+    try:
+        from torchnative.compile import static_cache as _  # noqa: F401
+    except ImportError:
+        pytest.skip("this torchnative compiles no sliding-window layers")
+    engine = Engine(make_target(tmp_path), dtype=torch.float32, chat_template=CHAT_TEMPLATE, batching=False, local_files_only=True)
+    try:
+        background, compiler = engine._compiled.torchnative_compile["background"], engine._compiled.torchnative_compile["engine"]
+        with _Uncompiled(engine):
+            want = [_talk(engine, settings)[0] for settings in (GREEDY, SAMPLED)]
+        assert background.wait(300), background.error
+        made, missed = compiler.stats["translate"], compiler.stats.get("missed", 0)
+        for settings, replies in zip((GREEDY, SAMPLED), want):
+            got, kv = _talk(engine, settings)
+            assert got == replies and kv.past_key_values.is_compileable
+            assert cache_length(kv.past_key_values) > 3 * WINDOW
+        assert compiler.stats["translate"] == made
+        assert compiler.stats.get("missed", 0) == missed + 2  # a session's first token is read uncompiled
+        # The compile ends during a session: its cache, of which the window has kept the end only, goes on.
+        kv, messages, replies = SessionKVCache(), [], []
+        for turn, question in enumerate(("Name a bird.", "And one that cannot fly?", "Where does it live?")):
+            messages.append({"role": "user", "content": question})
+            with _Uncompiled(engine) if turn == 0 else nullcontext():
+                replies.append(_reply(engine, messages, session_kv=kv, **SAMPLED))
+            messages.append({"role": "assistant", "content": replies[-1]})
+        assert replies == want[1][:3]
+    finally:
+        engine.close()
+
+
+def test_what_a_window_dropped_is_not_rewound_to(engine):
+    """ A cache made from one whose sliding window kept the last tokens only. """
+    import torch
+    from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticLayer
+
+    layer = DynamicSlidingWindowLayer(sliding_window=4)
+    states = torch.arange(10.0).view(1, 1, 10, 1)
+    for part in (states[:, :, :7], states[:, :, 7:]):
+        layer.update(part, part)
+    start = DynamicCache()
+    start.layers = [layer]
+    made = StaticCache(config=engine.model.config, max_cache_len=16)
+    made.layers = [StaticLayer(16)]
+    _copy_into(made, start, 10)
+    assert cache_length(made) == 10
+    assert made.layers[0].keys[0, 0, :, 0].tolist() == [0.0] * 7 + [7.0, 8.0, 9.0] + [0.0] * 6
+    assert can_rewind(made, 10) and not can_rewind(made, 9)
 
 
 @pytest.mark.real_model
