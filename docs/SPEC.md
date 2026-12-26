@@ -337,9 +337,12 @@ Implemented (#84), `api/src/main/engine.py`:
   after it; a session's KV moves to the other kind of cache at its first request after that. The
   compile rests while any request runs, batched ones included, for at most a minute in all. The
   compiled model's requests and sessions keep their KV in a preallocated `StaticCache` with room for the prompt and
-  `max_new_tokens`; only the part in use is backed by memory. A request with extra `generate`
-  arguments (drafting), an architecture without a plain static cache for every layer (sliding
-  windows, Mamba) and a torchnative without `in_background` run uncompiled as before. PyTorch and
+  `max_new_tokens`; only the part in use is backed by memory. It is torchnative's own `static_cache` where there
+  is one, which grows with the tokens and takes sliding-window layers too (Gemma 4). A prompt that starts an
+  empty cache of a model whose layers share keys and values is read with its first token in a call of its
+  own, which spares those layers the rest of the prompt. A request with extra `generate`
+  arguments (drafting), an architecture without a plain static cache for every layer (Mamba,
+  and sliding windows on a torchnative without `static_cache`) and a torchnative without `in_background` run uncompiled as before. PyTorch and
   the batched path are not affected.
 - A request that sets no limit (`max_new_tokens <= 0`, the default of the app, Ollama and OpenAI
   entry points) means "as many as fit". When it can batch, its budget is

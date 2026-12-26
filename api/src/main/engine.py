@@ -23,7 +23,7 @@ import random
 import threading
 import time
 
-from .kv_cache import cache_argument, growing_cache, static_cache, takes_static_cache
+from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, takes_static_cache
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
@@ -486,6 +486,11 @@ class Engine:
                     drafting = "assistant_model" in generation_kwargs and cache_argument() in generation_kwargs
                     with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext(), \
                             _assistant_kv(self.model, generation_kwargs.get("assistant_model")):
+                        cache = generation_kwargs.get(cache_argument())
+                        if model is not self.model and prompt_length > 1 and reads_first_token_alone(model, cache):
+                            model.generate(input_ids=inputs[:, :1], attention_mask=torch.ones_like(inputs[:, :1]),
+                                           max_new_tokens=1, do_sample=False,
+                                           pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
                         result = model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
