@@ -2,6 +2,7 @@
 The server's device and weight format (SPEC S1.17, S1.16): `GEMSTONE_DEVICE`, `GEMSTONE_QUANTIZATION`,
 the `cuda` extra (#164) and what `GET /api/ps` reports. Fake engines; nothing is loaded or downloaded.
 """
+import os
 import pathlib
 import tomllib
 
@@ -118,6 +119,8 @@ def test_the_registry_loads_every_engine_with_the_settings(monkeypatch):
     (model_id, kwargs), = seen
     assert model_id == "someone/plain-model"
     assert kwargs["device"] == "cuda:0" and kwargs["quantization"] == "q4_k" and kwargs["local_files_only"]
+    from huggingface_hub import constants
+    assert kwargs["graphs_dir"] == os.path.join(constants.HF_HOME, "gemstone", "graphs")
 
 
 # -- GET /api/ps -----------------------------------------------------------------------------------

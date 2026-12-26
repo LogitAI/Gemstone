@@ -721,6 +721,14 @@ def assistant_options(hf_id: str, store, speculation: str) -> dict:
     return {}
 
 
+def graphs_dir(models_dir: Optional[str] = None) -> str:
+    """ Where the compiled graphs of the models are kept (SPEC S1.11): beside the derived models, in `HF_HOME` by default. """
+    if models_dir is None:
+        from huggingface_hub import constants
+        models_dir = constants.HF_HOME
+    return os.path.join(models_dir, "gemstone", "graphs")
+
+
 def load_engine(hf_id: str):
     """
     Load a model from the local cache only; /api/pull (or a first use of a catalogue model) is how
@@ -728,7 +736,7 @@ def load_engine(hf_id: str):
     """
     from . import engine, settings
     cls = model_class_for(hf_id)
-    return engine.Engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
+    return engine.Engine(hf_id, context_length=cls.context_length or None, local_files_only=True, graphs_dir=graphs_dir(),
                          **{**assistant_options(hf_id, HFStore(), settings.speculation()),
                             **settings.engine_options(cls.engine_options)})
 

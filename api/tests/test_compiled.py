@@ -164,7 +164,8 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
             assert got == replies and kv.past_key_values.is_compileable
             assert cache_length(kv.past_key_values) > 3 * WINDOW
         assert compiler.stats["translate"] == made
-        assert compiler.stats.get("missed", 0) == missed + 2  # a session's first token is read uncompiled
+        # A torchnative before thisisthepy/torchnative#645 reads a session's first token uncompiled.
+        assert compiler.stats.get("missed", 0) <= missed + 2
         # The compile ends during a session: its cache, of which the window has kept the end only, goes on.
         kv, messages, replies = SessionKVCache(), [], []
         for turn, question in enumerate(("Name a bird.", "And one that cannot fly?", "Where does it live?")):
@@ -175,6 +176,39 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
         assert replies == want[1][:3]
     finally:
         engine.close()
+
+
+def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
+    """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights). """
+    import inspect
+
+    import torch
+    from api.src.main.engine import Engine
+
+    from .test_gemma4_assistant import make_drafter, make_target
+
+    try:
+        from torchnative.compile import in_background
+    except ImportError:
+        pytest.skip("this torchnative compiles nothing")
+    if "cache_dir" not in inspect.signature(in_background).parameters:
+        pytest.skip("this torchnative keeps no graphs (torchnative#639)")
+    target, drafter, graphs = make_target(tmp_path / "target"), make_drafter(tmp_path / "drafter"), tmp_path / "graphs"
+    want = None
+    for load in (1, 2):
+        engine = Engine(target, dtype=torch.float32, chat_template=CHAT_TEMPLATE, batching=False, local_files_only=True,
+                        assistant_model=drafter, graphs_dir=str(graphs))
+        try:
+            with _Uncompiled(engine):
+                want = want or _reply(engine, list(ASK), **GREEDY)
+            compiled = engine._compiled.torchnative_compile
+            assert compiled["background"].wait(300), compiled["background"].error
+            assert len(list(graphs.iterdir())) == 1
+            assert (compiled["engine"].stats["translate"] == 0) == (load == 2)
+            for draft in (False, True):
+                assert _reply(engine, list(ASK), draft=draft, **GREEDY) == want
+        finally:
+            engine.close()
 
 
 def test_what_a_window_dropped_is_not_rewound_to(engine):
