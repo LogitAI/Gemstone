@@ -843,7 +843,7 @@ alone (stage A); drafting inside the batch is decided after measuring.
   `Gemma4AssistantForCausalLM`, drafted with by transformers' own loop. Such a drafter has no keys and values
   itself: it reads those of the target's last full and last sliding-window layer, and starts from the target's
   last hidden state, so it reads no prompt. `num_assistant_tokens` defaults to 2 on a CPU, where a
-  drafted token costs about 40 % of a pass, right or wrong (E4B on an M1, torchnative#623), and elsewhere to the checkpoint's
+  drafted token costs about a quarter of a pass, right or wrong (E4B on an M1, torchnative#623), and elsewhere to the checkpoint's
   `generation_config.json` (6 for E2B and E4B). It is refused with a `ValueError` for a target that is not a Gemma
   4 model or has another hidden size. `api/src/main/models/gemma4_assistant.py` holds what transformers lacks:
   - 5.23.0 cannot build these drafters ("The set of layer types producing a cache is different ..."), and gives them
