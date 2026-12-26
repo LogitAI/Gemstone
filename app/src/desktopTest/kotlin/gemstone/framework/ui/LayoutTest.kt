@@ -21,6 +21,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import gemstone.framework.network.ChatTransports
 import gemstone.framework.network.InAppChatTransport
+import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.InAppEngine
 import gemstone.framework.network.ModelInfo
 import gemstone.framework.ui.compose.screen.chat.MainScreen
@@ -49,6 +50,8 @@ class LayoutTest {
     private object NoModels : InAppEngine {
         override suspend fun models(): List<ModelInfo> = emptyList()
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
+
+        override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = Result.failure(NotImplementedError())
 
         override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> =
             Result.failure(UnsupportedOperationException("no pull in this test"))

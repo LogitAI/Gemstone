@@ -99,6 +99,14 @@ class FakeStore:
         for _ in self.download_iter(hf_id):
             pass
 
+    def pull_plan(self, hf_id):
+        if hf_id == "nobody/does-not-exist":
+            raise LookupError(f"model '{hf_id}' not found on the Hugging Face Hub")
+        if hf_id == "nobody/offline":
+            raise ConnectionError("no network")
+        size = sum(size for _, size in self.files.get(hf_id, []))
+        return dict(model=hf_id, size=size, download_size=size, free_space=1000, downloaded=hf_id in self.models)
+
 
 DEFAULT_CHUNKS = ["Hello", " there", "!"]
 
@@ -419,6 +427,18 @@ def test_delete_removes_the_model_and_unloads_it(setup):
     assert c.get("/api/ps").json()["models"] == []
     r = c.request("DELETE", "/api/delete", json={"model": "qwen3"})
     assert r.status_code == 404 and set(r.json()) == {"error"}
+
+
+def test_get_pull_tells_the_size_and_the_room_and_downloads_nothing(setup):
+    c, store = setup["client"], setup["store"]
+    store.files["someone/new-model"] = [("config.json", 10), ("model.safetensors", 300)]
+    assert c.get("/api/pull", params={"model": "someone/new-model:latest"}).json() == {
+        "model": "someone/new-model", "size": 310, "download_size": 310, "free_space": 1000, "downloaded": False}
+    assert store.downloads == []
+    for name, status, text in [("nobody/does-not-exist", 404, "not found"), ("llama3.2", 404, "not found"),
+                               ("", 404, "required"), ("nobody/offline", 503, "offline")]:
+        r = c.get("/api/pull", params={"model": name})
+        assert r.status_code == status and text in r.json()["error"], (name, r.text)
 
 
 def test_pull_streams_status_and_downloads(setup):

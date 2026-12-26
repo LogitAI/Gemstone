@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 
@@ -84,6 +85,19 @@ class ModelsApiTest {
         started.await()
         pull.cancelAndJoin()
         assertTrue(closed.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun aPullPlanHasTheSizeAndTheFreeSpace() = runBlocking {
+        answer = """{"model": "Org/Model", "size": 30, "download_size": 20, "free_space": 19, "downloaded": false}"""
+        val plan = api.pullPlan("Org/Model:latest").getOrThrow()
+        assertEquals(DownloadPlan("Org/Model", 30, 20, 19, false), plan)
+        assertFalse(plan.fits)
+        assertTrue(plan.copy(freeSpace = 20).fits)
+        assertTrue(requests.single().startsWith("GET /api/pull?model=Org"), requests.single())
+        status = 404
+        answer = """{"error": "no such model"}"""
+        assertEquals("no such model", api.pullPlan("x/y").exceptionOrNull()?.message)
     }
 
     @Test

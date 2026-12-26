@@ -21,7 +21,7 @@ Python Multiplatform is not, because it waits for Python Multiplatform's publish
   the frames into the same chat events the server path produces, so the screens do not know which
   transport they are on.
 - **Python** (`api/src/main/inapp.py`). The functions an `InAppEngine` calls through Python
-  Multiplatform. They use the server's registry, model classes and leases; only `pull` and `pull_steps` use the network.
+  Multiplatform. They use the server's registry, model classes and leases; only `pull`, `pull_plan` and `pull_steps` use the network.
 
 ## The Python entry point
 
@@ -52,7 +52,7 @@ for frame in inapp.chat("HuggingFaceTB/SmolLM2-135M-Instruct", history=[], messa
 - A malformed value raises `ValueError` naming the setting, and the earlier configuration stays.
   Calling `configure` again replaces the registry and unloads the models the earlier one had loaded.
 - `chat` loads with `local_files_only=True`: a model that is not in `models_dir` raises `LookupError`
-  and nothing is downloaded. `pull_steps` gets weights onto the device and `delete` removes them.
+  and nothing is downloaded. `pull_plan` tells the size and the free space, `pull_steps` gets weights onto the device and `delete` removes them.
 - The lease on the model is released however the stream ends, including when the app stops reading
   and closes the generator; the model then stays resident for its keep-alive (5 minutes).
 - `history` is `[{"role": ..., "content": ...}]`, the same as the WebSocket protocol.

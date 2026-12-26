@@ -136,17 +136,37 @@ fun DeleteChatsDialog() {
 @Composable
 fun RemoveAssistantDialog() {
     val assistant = AIModelViewModel.pendingAssistantRemoval ?: return
+    RemovalDialog(
+        stringResource(Res.string.assistant_remove_title), stringResource(Res.string.assistant_remove_text, assistant.id),
+        onConfirm = { AIModelViewModel.confirmAssistantRemoval() }, onCancel = { AIModelViewModel.cancelAssistantRemoval() }
+    )
+}
+
+
+/** Confirms removing a downloaded chat model (SPEC S2.5). */
+@Composable
+fun RemoveModelDialog() {
+    val model = AIModelViewModel.pendingModelRemoval ?: return
+    RemovalDialog(
+        stringResource(Res.string.model_remove_title), stringResource(Res.string.model_remove_text, model.name),
+        onConfirm = { AIModelViewModel.confirmModelRemoval() }, onCancel = { AIModelViewModel.cancelModelRemoval() }
+    )
+}
+
+
+@Composable
+private fun RemovalDialog(title: String, text: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
-        onDismissRequest = { AIModelViewModel.cancelAssistantRemoval() },
-        title = { Text(stringResource(Res.string.assistant_remove_title)) },
-        text = { Text(stringResource(Res.string.assistant_remove_text, assistant.id)) },
+        onDismissRequest = onCancel,
+        title = { Text(title) },
+        text = { Text(text) },
         confirmButton = {
-            TextButton(onClick = { AIModelViewModel.confirmAssistantRemoval() }) {
+            TextButton(onClick = onConfirm) {
                 Text(stringResource(Res.string.chat_delete_confirm), color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {
-            TextButton(onClick = { AIModelViewModel.cancelAssistantRemoval() }) { Text(stringResource(Res.string.settings_cancel)) }
+            TextButton(onClick = onCancel) { Text(stringResource(Res.string.settings_cancel)) }
         }
     )
 }

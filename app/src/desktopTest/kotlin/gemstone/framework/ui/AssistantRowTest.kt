@@ -12,6 +12,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import gemstone.framework.network.AssistantInfo
 import gemstone.framework.network.ChatTransports
+import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.InAppChatTransport
 import gemstone.framework.network.InAppEngine
 import gemstone.framework.network.ModelInfo
@@ -40,6 +41,8 @@ class AssistantRowTest {
             listOf(ModelInfo("big", "Big", "", listOf(AssistantInfo("someone/helper", 191_311_092, stored)), "auto"))
 
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
+
+        override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = Result.failure(NotImplementedError())
 
         override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> {
             onProgress(47_900_000)

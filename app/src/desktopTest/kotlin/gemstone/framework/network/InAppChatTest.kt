@@ -32,6 +32,8 @@ class InAppChatTest {
             for (chunk in listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>")) emit(chunk)
         }
 
+        override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = Result.failure(NotImplementedError())
+
         override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> =
             Result.failure(UnsupportedOperationException("no pull in this test"))
 

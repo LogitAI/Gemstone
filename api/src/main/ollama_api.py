@@ -629,6 +629,19 @@ def _download_steps(store, hf_id: str) -> Iterator[dict]:
     return steps(hf_id)
 
 
+@router.get("/api/pull")
+@_handle
+async def pull_plan(request: Request):
+    """ What `POST /api/pull` of `?model=` would download, and the room for it. Gemstone's own, not Ollama's. """
+    hf_id = _registry().resolve(request.query_params.get("model", ""))
+    try:
+        return await run_in_threadpool(_registry().store.pull_plan, hf_id)
+    except (LookupError, UnsupportedModel):
+        raise
+    except Exception as e:
+        raise ModelUnavailable.from_error(hf_id, e) from e
+
+
 @router.post("/api/pull")
 @_handle
 async def pull(request: Request):

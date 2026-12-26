@@ -6,7 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import gemstone.framework.network.AssistantInfo
 import gemstone.framework.network.AssistantStatus
+import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.ModelCatalog
+import gemstone.framework.network.ModelCheck
+import gemstone.framework.network.ModelDownload
 import gemstone.framework.network.ModelInfo
 import gemstone.framework.network.http.ModelsApi
 import gemstone.framework.network.ChatTransport
@@ -17,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 
@@ -59,47 +63,104 @@ object AIModelViewModel {
         else -> modelsApi.fetch()
     }
 
-    /** Bytes so far of each assistant model being downloaded, by its id. */
-    private val assistantDownloads = mutableStateMapOf<String, Long>()
+    /** Bytes so far of each model being downloaded, by its Hugging Face id. */
+    private val downloads = mutableStateMapOf<String, Long>()
     private val cancelledDownloads = mutableStateMapOf<String, Unit>()
-    private val assistantJobs = mutableMapOf<String, Job>()
+    private val downloadJobs = mutableMapOf<String, Job>()
+    /** What was known of each chat model when its download started. */
+    private val chatDownloads = mutableStateMapOf<String, DownloadPlan>()
     /** The assistant model the user asked to remove, until confirmed or cancelled. */
     var pendingAssistantRemoval by mutableStateOf<AssistantInfo?>(null)
         private set
+    /** The chat model the user asked to remove, until confirmed or cancelled. */
+    var pendingModelRemoval by mutableStateOf<ModelInfo?>(null)
+        private set
+
+    /** Whether the sidebar shows the part to download and remove chat models (SPEC S2.5). */
+    var managingModels by mutableStateOf(false)
+        private set
+    /** The text of the field for the model to download. */
+    var wantedModel by mutableStateOf("")
+        private set
+    /** What is known of [wantedModel], or null when it was not checked. */
+    var modelCheck by mutableStateOf<ModelCheck?>(null)
+        private set
+    private var checkJob: Job? = null
 
     /** What to offer for the assistant model of the selected model, or null (SPEC S2.5). */
     val assistantStatus: AssistantStatus?
-        get() = AssistantStatus.of(availableAIModels.firstOrNull { it.id == selectedAIModelOrDefault }, assistantDownloads, cancelledDownloads.keys)
+        get() = AssistantStatus.of(availableAIModels.firstOrNull { it.id == selectedAIModelOrDefault }, downloads, cancelledDownloads.keys)
 
-    /** Downloads [assistant] where the models are (the server or this device) and refreshes the list. */
-    fun downloadAssistant(assistant: AssistantInfo) {
-        if (assistant.id in assistantDownloads) return
-        assistantDownloads[assistant.id] = 0L
-        val transport = ChatTransports.active
-        val job = ChatViewModel.runBlocking {
-            try {
-                val progress = { bytes: Long -> assistantDownloads[assistant.id] = bytes }
-                val result = if (transport is InAppChatTransport) transport.pull(assistant.id, progress)
-                    else modelsApi.pull(assistant.id, progress)
-                NotificationViewModel.notifyModelDownload(assistant.id, result.isSuccess, result.exceptionOrNull()?.message)
-                if (result.isSuccess) applyCatalog(fetchCatalog())
-            } catch (e: CancellationException) {
-                withContext(NonCancellable) { discardDownload(transport, assistant.id) }
-                throw e
-            }
+    /** The chat models being downloaded. */
+    val modelDownloads: List<ModelDownload>
+        get() = chatDownloads.values.map {
+            val bytes = downloads[it.id] ?: 0L
+            ModelDownload(it.id, if (it.size > 0) (bytes.toFloat() / it.size).coerceIn(0f, 1f) else 0f, it.id in cancelledDownloads)
         }
-        assistantJobs[assistant.id] = job
-        job.invokeOnCompletion {  // also when it was cancelled before it began
-            assistantJobs.remove(assistant.id)
-            cancelledDownloads.remove(assistant.id)
-            assistantDownloads.remove(assistant.id)
+
+    fun toggleModelManagement() {
+        managingModels = !managingModels
+    }
+
+    fun changeWantedModel(name: String) {
+        checkJob?.cancel()
+        wantedModel = name
+        modelCheck = null
+    }
+
+    /** Asks for the size of [wantedModel] and the free space, where the models are. Nothing is downloaded. */
+    fun checkWantedModel() {
+        val name = wantedModel.trim()
+        if (name.isEmpty()) return
+        checkJob?.cancel()
+        modelCheck = ModelCheck.Checking
+        val transport = ChatTransports.active
+        checkJob = ChatViewModel.runBlocking {
+            val result = if (transport is InAppChatTransport) transport.pullPlan(name) else modelsApi.pullPlan(name)
+            ensureActive()  // the name changed meanwhile
+            modelCheck = result.fold({ ModelCheck.Ready(it) }, { ModelCheck.Failed(it.message ?: "The model could not be checked") })
         }
     }
 
-    /** Stops the download of [assistant] and removes what it had. */
-    fun cancelAssistantDownload(assistant: AssistantInfo) {
-        val job = assistantJobs[assistant.id] ?: return
-        cancelledDownloads[assistant.id] = Unit
+    /** Downloads the chat model of [plan], unless it is there, does not fit or is being downloaded. */
+    fun downloadModel(plan: DownloadPlan) {
+        if (plan.downloaded || !plan.fits || plan.id in downloads) return
+        chatDownloads[plan.id] = plan
+        changeWantedModel("")
+        download(plan.id)
+    }
+
+    /** Downloads [assistant] where the models are (the server or this device) and refreshes the list. */
+    fun downloadAssistant(assistant: AssistantInfo) = download(assistant.id)
+
+    private fun download(id: String) {
+        if (id in downloads) return
+        downloads[id] = 0L
+        val transport = ChatTransports.active
+        val job = ChatViewModel.runBlocking {
+            try {
+                val progress = { bytes: Long -> downloads[id] = bytes }
+                val result = if (transport is InAppChatTransport) transport.pull(id, progress) else modelsApi.pull(id, progress)
+                NotificationViewModel.notifyModelDownload(id, result.isSuccess, result.exceptionOrNull()?.message)
+                if (result.isSuccess) applyCatalog(fetchCatalog())
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { discardDownload(transport, id) }
+                throw e
+            }
+        }
+        downloadJobs[id] = job
+        job.invokeOnCompletion {  // also when it was cancelled before it began
+            downloadJobs.remove(id)
+            cancelledDownloads.remove(id)
+            chatDownloads.remove(id)
+            downloads.remove(id)
+        }
+    }
+
+    /** Stops the download of the model [id] and removes what it had. */
+    fun cancelDownload(id: String) {
+        val job = downloadJobs[id] ?: return
+        cancelledDownloads[id] = Unit
         job.cancel()
     }
 
@@ -125,31 +186,30 @@ object AIModelViewModel {
     fun confirmAssistantRemoval() {
         val assistant = pendingAssistantRemoval ?: return
         pendingAssistantRemoval = null
-        val transport = ChatTransports.active
-        ChatViewModel.runBlocking {
-            val result = if (transport is InAppChatTransport) transport.delete(assistant.id) else modelsApi.delete(assistant.id)
-            result.exceptionOrNull()?.let { NotificationViewModel.notifyModelRemovalFailed(assistant.id, it.message) }
-            applyCatalog(fetchCatalog())
-        }
+        remove(assistant.id)
     }
 
-    /** Pulls [modelName] on the server (`POST /api/pull`) or, on the in-app transport, onto the device (S3.1), notifies on completion or failure, and refreshes the list. */
-    fun pullModel(modelName: String) {
-        val trimmed = modelName.trim()
-        if (trimmed.isEmpty()) return
+    fun requestModelRemoval(model: ModelInfo) {
+        pendingModelRemoval = model
+    }
+
+    fun cancelModelRemoval() {
+        pendingModelRemoval = null
+    }
+
+    /** Removes the chat model of [pendingModelRemoval] and refreshes the list. */
+    fun confirmModelRemoval() {
+        val model = pendingModelRemoval ?: return
+        pendingModelRemoval = null
+        remove(model.id)
+    }
+
+    private fun remove(id: String) {
         val transport = ChatTransports.active
         ChatViewModel.runBlocking {
-            val result = if (transport is InAppChatTransport) transport.pull(trimmed) else modelsApi.pull(trimmed)
-            if (result.isSuccess) {
-                NotificationViewModel.notifyModelDownload(trimmed, success = true)
-                applyCatalog(fetchCatalog())
-            } else {
-                NotificationViewModel.notifyModelDownload(
-                    trimmed,
-                    success = false,
-                    detail = result.exceptionOrNull()?.message
-                )
-            }
+            val result = if (transport is InAppChatTransport) transport.delete(id) else modelsApi.delete(id)
+            result.exceptionOrNull()?.let { NotificationViewModel.notifyModelRemovalFailed(id, it.message) }
+            applyCatalog(fetchCatalog())
         }
     }
 

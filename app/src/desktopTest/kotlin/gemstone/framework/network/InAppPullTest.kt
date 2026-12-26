@@ -40,6 +40,8 @@ class InAppPullTest {
         val deleted = mutableListOf<String>()
         val status = mutableListOf<AssistantStatus?>()
 
+        override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = Result.success(plan(modelId))
+
         override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> {
             pulled += modelId
             if (modelId == HELPER) {
@@ -57,6 +59,7 @@ class InAppPullTest {
 
     private companion object {
         const val HELPER = "someone/helper"
+        fun plan(id: String) = DownloadPlan(id, 200, 200, 1000, downloaded = false)
     }
 
     private class LookupError(message: String) : Exception(message)
@@ -83,7 +86,7 @@ class InAppPullTest {
         NotificationViewModel.clear()
         val before = NetworkActivity.requests
 
-        AIModelViewModel.pullModel("HuggingFaceTB/SmolLM2-135M-Instruct")
+        AIModelViewModel.downloadModel(plan("HuggingFaceTB/SmolLM2-135M-Instruct"))
         waitFor("the pulled model in the list") {
             AIModelViewModel.availableAIModels.any { it.id == "HuggingFaceTB/SmolLM2-135M-Instruct" }
         }
@@ -99,13 +102,23 @@ class InAppPullTest {
         ChatTransports.active = InAppChatTransport(engine)
         NotificationViewModel.clear()
 
-        AIModelViewModel.pullModel("nobody/does-not-exist")
+        AIModelViewModel.downloadModel(plan("nobody/does-not-exist"))
         waitFor("the failure notification") { NotificationViewModel.items.isNotEmpty() }
 
         val note = NotificationViewModel.items.last()
         assertEquals("Model download failed", note.title)
         assertTrue("not found" in note.message, note.message)
         assertEquals(listOf("nobody/does-not-exist"), engine.pulled)
+    }
+
+    @Test
+    fun aModelThatIsThereOrDoesNotFitIsNotDownloaded() {
+        val engine = FakeEngine()
+        ChatTransports.active = InAppChatTransport(engine)
+        AIModelViewModel.downloadModel(plan("a/b").copy(downloaded = true))
+        AIModelViewModel.downloadModel(plan("a/b").copy(freeSpace = 199))
+        assertTrue(AIModelViewModel.modelDownloads.isEmpty())
+        assertTrue(engine.pulled.isEmpty())
     }
 
     private fun withHelper(fails: Boolean = false): FakeEngine {
@@ -141,12 +154,12 @@ class InAppPullTest {
     fun aCancelledHelperDownloadLeavesNothingAndCanStartAgain() {
         val engine = withHelper()
         val helper = AssistantInfo(HELPER, 200, false)
-        AIModelViewModel.cancelAssistantDownload(helper)  // nothing to cancel
+        AIModelViewModel.cancelDownload(HELPER)  // nothing to cancel
         engine.hangs = CompletableDeferred()
         AIModelViewModel.downloadAssistant(helper)
         waitFor("the progress") { AIModelViewModel.assistantStatus == AssistantStatus.Downloading(helper, 0.25f) }
 
-        AIModelViewModel.cancelAssistantDownload(helper)
+        AIModelViewModel.cancelDownload(HELPER)
         waitFor("the button again") { AIModelViewModel.assistantStatus is AssistantStatus.Available }
         assertEquals(listOf(HELPER), engine.deleted, "what it had is removed")
         assertTrue(NotificationViewModel.items.isEmpty(), "the user knows: no notification")

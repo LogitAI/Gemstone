@@ -96,6 +96,8 @@ def test_pull_steps_report_the_files_and_delete_removes_the_model(setup):
     reg, store = setup["registry"], setup["store"]
     store.files[SMOL] = [("config.json", 10), ("model.safetensors", 300)]
 
+    assert inapp.pull_plan(SMOL, registry=reg) == dict(
+        model=SMOL, size=310, download_size=310, free_space=1000, downloaded=False)
     steps = list(inapp.pull_steps(SMOL, registry=reg))
     assert steps[-1] == dict(status="pulling model.safetensors", digest="model.safetensors", total=300, completed=300)
     assert SMOL in {m["hf_id"] for m in inapp.models(reg)}
