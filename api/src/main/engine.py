@@ -191,6 +191,7 @@ class Engine:
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
         repair_kv_sharing()
+        _use_torchnative_quantizers()
         model_kwargs.update(text_only(PreTrainedConfig.get_config_dict(model_id, **hub_kwargs)[0]))
         model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
         phases.mark("weights")
@@ -1522,6 +1523,17 @@ def check_device(device: str) -> None:
         mps = getattr(torch.backends, "mps", None)
         if mps is None or not mps.is_available():
             raise ValueError(f"Device {device!r} is not available: mps needs Apple silicon and a torch built with MPS.")
+
+
+def _use_torchnative_quantizers() -> None:
+    """
+    Have torchnative, where it is this torch, take the packed weights of a checkpoint that transformers would
+    unpack in every forward (Gemma 4's QAT checkpoints). PyTorch, and a torchnative without it, load as before.
+    """
+    try:
+        import torchnative.quant.hf  # noqa: F401  (registers with transformers)
+    except ImportError:
+        pass
 
 
 def _quantization_config(name: str):

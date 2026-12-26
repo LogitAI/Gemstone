@@ -287,7 +287,7 @@ def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafte
     if reason:
         pytest.skip(reason)
     engine = load(make_quantised_target(tmp_path), drafter_folder)
-    assert type(engine.model.get_input_embeddings()).__name__ == "QuantizedEmbedding"
+    assert hasattr(engine.model.get_input_embeddings(), "embedding_quantized")
     drafted = []
     engine._assistant_model.register_forward_hook(lambda *_: drafted.append(1))
     replies = []
@@ -297,11 +297,51 @@ def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafte
     assert drafted and replies[0] and replies[0] == replies[1]
 
 
-def test_a_quantised_checkpoint_and_another_model_load_whole():
+def test_a_quantised_target_loads_without_its_towers_and_answers_the_same(gemma4, tmp_path):
+    import torch
+    from transformers import Gemma4ForConditionalGeneration
+
+    reason = capability_skip_reason("gemma_quantizer")
+    if reason:
+        pytest.skip(reason)
+    folder = make_quantised_target(tmp_path)
+    model = engine_module.Engine(folder, batching=False).model
+    names = [name for name, _ in model.named_modules()]
+    assert not [name for name in names if "tower" in name or "embed_vision" in name or "embed_audio" in name]
+    whole = Gemma4ForConditionalGeneration.from_pretrained(folder).eval()
+    ids = torch.tensor([[3, 14, 15, 9, 26]])
+    with torch.no_grad():
+        assert torch.equal(model(input_ids=ids).logits, whole(input_ids=ids).logits)
+    bits = lambda m, part: {n.split(part)[-1]: (type(x).__name__, x.num_bits) for n, x in m.named_modules() if hasattr(x, "num_bits")}
+    assert bits(model, "model.") == bits(whole, "language_model.")
+
+
+def test_the_settings_of_a_quantised_checkpoint_go_by_the_names_of_the_language_model():
+    settings = {"quant_method": "gemma", "num_bits": 4, "modules_to_not_convert": ["model.vision_tower", "model.language_model.norm"],
+                "module_quant_configs": {r"language_model\.embed_tokens$": {"num_bits": 2},
+                                         r"^model\.language_model\.layers\.\d+\.mlp\.": {"num_bits": 8}, "^lm_head$": {"num_bits": 2}}}
+    whole = {"model_type": "gemma4", "text_config": {"model_type": "gemma4_text"}}
+    config = engine_module.text_only({**whole, "quantization_config": settings})["config"]
+    assert config.quantization_config == {
+        **settings, "modules_to_not_convert": ["model.vision_tower", "model.norm"],
+        "module_quant_configs": {r"model\.embed_tokens$": {"num_bits": 2}, r"^model\.layers\.\d+\.mlp\.": {"num_bits": 8},
+                                 "^lm_head$": {"num_bits": 2}}}
+
+
+def test_a_checkpoint_quantised_another_way_and_another_model_load_whole():
     whole = {"model_type": "gemma4", "text_config": {"model_type": "gemma4_text"}}
     assert set(engine_module.text_only(whole)) == {"config", "key_mapping"}
-    assert engine_module.text_only({**whole, "quantization_config": {"quant_method": "gemma"}}) == {}
+    assert engine_module.text_only({**whole, "quantization_config": {"quant_method": "awq"}}) == {}
     assert engine_module.text_only({"model_type": "gemma4_text"}) == engine_module.text_only({"model_type": "qwen3"}) == {}
+
+
+def test_a_quantised_target_runs_from_its_integers_on_torchnative(gemma4, tmp_path):
+    hf = pytest.importorskip("torchnative.quant.hf")
+    if not hasattr(hf, "GemmaQuantizedLinear") or capability_skip_reason("gemma_quantizer"):
+        pytest.skip("this torchnative does not read Gemma's packed weights (torchnative#596)")
+    model = engine_module.Engine(make_quantised_target(tmp_path), batching=False).model
+    # the layers whose width is a whole number of blocks
+    assert "GemmaQuantizedLinear" in {type(module).__name__ for module in model.modules()}
 
 
 def test_the_registry_serves_gemma4_and_not_its_drafter():
