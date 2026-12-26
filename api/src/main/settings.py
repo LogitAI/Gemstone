@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from .kv_cache import cache_length, cache_memory_bytes, rewind
 from .models.config import time_prefix
 
 logger = logging.getLogger("gemstone.session")
@@ -101,18 +102,9 @@ def max_session_kv_memory() -> int:
         return DEFAULT_MAX_SESSION_KV_MEMORY
 
 
-def _cache_memory_bytes(cache) -> int:
-    total = 0
-    for layer in getattr(cache, "layers", ()) or ():
-        for tensor in (getattr(layer, "keys", None), getattr(layer, "values", None)):
-            if tensor is not None and hasattr(tensor, "numel") and hasattr(tensor, "element_size"):
-                total += int(tensor.numel() * tensor.element_size())
-    return total
-
-
 class SessionKVCache:
     """
-    One session's `DynamicCache` (`past_key_values`) and the token sequence it covers (SPEC S1.4, #211).
+    One session's KV cache (`past_key_values`, growing or preallocated) and the token sequence it covers (SPEC S1.4, #211).
     On the next turn, `prepare` crops the cache back to the longest common prefix with the new prompt
     tokens (leaving at least one suffix token to prefill).
     """
@@ -127,7 +119,7 @@ class SessionKVCache:
     def seq_length(self) -> int:
         if self.past_key_values is None:
             return 0
-        return int(self.past_key_values.get_seq_length())
+        return cache_length(self.past_key_values)
 
     def clear(self) -> None:
         self.hf_id = None
@@ -136,14 +128,14 @@ class SessionKVCache:
         self.memory_bytes = 0
 
     def store(self, hf_id: str, token_ids: list[int], past_key_values) -> None:
-        seq_len = past_key_values.get_seq_length() if past_key_values is not None else 0
+        seq_len = cache_length(past_key_values)
         if past_key_values is None or seq_len <= 0:
             self.clear()
             return
         self.hf_id = hf_id
         self.token_ids = list(token_ids[:seq_len])
         self.past_key_values = past_key_values
-        self.memory_bytes = _cache_memory_bytes(past_key_values)
+        self.memory_bytes = cache_memory_bytes(past_key_values)
 
     def prepare(self, hf_id: str, prompt_ids: list[int]):
         if self.past_key_values is None or self.hf_id != hf_id or not prompt_ids:
@@ -158,9 +150,9 @@ class SessionKVCache:
             self.clear()
             return None
         if self.seq_length() > common:
-            self.past_key_values.crop(-(self.seq_length() - common))
+            rewind(self.past_key_values, common)
             self.token_ids = self.token_ids[:common]
-            self.memory_bytes = _cache_memory_bytes(self.past_key_values)
+            self.memory_bytes = cache_memory_bytes(self.past_key_values)
         return self.past_key_values
 
 

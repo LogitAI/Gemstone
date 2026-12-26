@@ -115,7 +115,7 @@ from the local cache is downloaded on first use; any other model must be pulled 
 (`POST /api/pull`), otherwise the socket closes with code `1008`.
 
 Per-session prefix KV reuse (#211): a WebSocket chat (which carries a `session_id`) keeps the
-`past_key_values` (`DynamicCache`) and the token sequence returned by `generate` on the session
+`past_key_values` (a `DynamicCache`, or the compiled model's `StaticCache`, S1.11) and the token sequence returned by `generate` on the session
 (`Session.kv_cache`). On the next turn (and across tool-call rounds within a turn), the newly
 rendered prompt tokens are compared with the cached token sequence up to their longest common
 prefix (at most `len(input_ids) - 1`, so at least one token is always prefilled), `cache.crop()`
@@ -330,6 +330,16 @@ Implemented (#84), `api/src/main/engine.py`:
   continuous-batching support, cannot switch to paged attention, or `psutil` is missing on CPU),
   or when the request uses `typical_p != 1`, `repeat_penalty != 1`, extra `generate` keyword
   arguments, or more tokens (prompt + `max_new_tokens`) than the paged KV cache holds.
+- On torchnative and the CPU the exclusive path runs a model that is compiled in the background
+  (`torchnative.compile.in_background`, torchnative#582; `Engine(compiled=False)` turns it off). It
+  shares the weights and answers at once: a forward whose graph is not ready yet runs uncompiled, so
+  no request waits for a compile, and the replies are the same before, during and after it. The
+  compile rests while any request runs, batched ones included, for at most a minute in all. Its
+  requests and sessions keep their KV in a preallocated `StaticCache` with room for the prompt and
+  `max_new_tokens`; only the part in use is backed by memory. A request with extra `generate`
+  arguments (drafting), an architecture without a plain static cache for every layer (sliding
+  windows, Mamba) and a torchnative without `in_background` run uncompiled as before. PyTorch and
+  the batched path are not affected.
 - A request that sets no limit (`max_new_tokens <= 0`, the default of the app, Ollama and OpenAI
   entry points) means "as many as fit". When it can batch, its budget is
   `min(context length, kv_cache_tokens) - prompt length`, so default requests batch (#111) instead

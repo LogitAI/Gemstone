@@ -77,6 +77,11 @@ def capability_skip_reason(capability, engine=None):
         why = quantization_unavailable("q8_0")
         if why:
             return f"q8_0 quantisation unavailable on torchnative {version}: {why}"
+    elif capability == "background_compile":
+        try:
+            from torchnative.compile import in_background  # noqa: F401
+        except ImportError as e:
+            return f"compiling in the background unavailable on torchnative {version}: {e}"
     return None
 
 
