@@ -32,7 +32,7 @@ import threading
 import time
 
 from .engine import ModelBusy  # noqa: F401  (a load, or a request, that waited for a busy model; defined with the engine)
-
+from .models.gemma4_assistant import TOWER_PREFIXES
 
 @dataclass(frozen=True)
 class CatalogueEntry:
@@ -257,10 +257,11 @@ _DTYPE_BYTES = {"F64": 8, "I64": 8, "U64": 8, "F32": 4, "I32": 4, "U32": 4, "F16
                 "I16": 2, "U16": 2, "I8": 1, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1}
 
 
-def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int], str]:
+def safetensors_stats(path: Optional[str], not_loaded: Tuple[str, ...] = ()) -> Tuple[Optional[int], Optional[int], str]:
     """
     (parameter count, weight bytes, main dtype) of the `*.safetensors` files in a snapshot directory,
     read from their headers only (the first few kilobytes of each file). (None, None, "") if none.
+    Tensors whose names start with one of `not_loaded` do not count.
     """
     if not path or not os.path.isdir(path):
         return None, None, ""
@@ -278,7 +279,7 @@ def safetensors_stats(path: Optional[str]) -> Tuple[Optional[int], Optional[int]
             continue
         found = True
         for key, tensor in header.items():
-            if key == "__metadata__" or not isinstance(tensor, dict):
+            if key == "__metadata__" or key.startswith(not_loaded) or not isinstance(tensor, dict):
                 continue
             count = 1
             for dim in tensor.get("shape", []):
@@ -480,7 +481,7 @@ class HFStore:
             template = next((t.get("template", "") for t in template if t.get("name") == "default"), "")
         key = (repo.repo_id, path)  # the snapshot path holds the cache location and the revision hash
         if key not in HFStore._stats:
-            HFStore._stats[key] = safetensors_stats(path)
+            HFStore._stats[key] = safetensors_stats(path, TOWER_PREFIXES if config.get("model_type") == "gemma4" else ())
         params, weight_bytes, dtype = HFStore._stats[key]
         return LocalModel(
             hf_id=repo.repo_id,

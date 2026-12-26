@@ -124,7 +124,7 @@ def test_listing_does_not_reread_safetensors_headers_per_call(hub, monkeypatch):
     cached(hub, "someone/lm", CAUSAL[0])
     calls = []
     real = registry_module.safetensors_stats
-    monkeypatch.setattr(registry_module, "safetensors_stats", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(registry_module, "safetensors_stats", lambda path, *more: calls.append(path) or real(path, *more))
     store = HFStore()
     store.list(), store.list(), store.list()
     assert len(calls) == 1

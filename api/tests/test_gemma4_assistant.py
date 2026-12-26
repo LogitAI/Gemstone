@@ -48,7 +48,12 @@ def make_target(folder, multimodal=False, shared=2):
         tie_word_embeddings=False, **SHAPE)
     torch.manual_seed(1)
     if multimodal:
-        config = Gemma4Config(text_config=config, vision_config=None, audio_config=None, tie_word_embeddings=False)
+        config = Gemma4Config(
+            text_config=config, tie_word_embeddings=False,
+            vision_config=dict(hidden_size=32, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
+                               num_key_value_heads=2, head_dim=16, position_embedding_size=64),
+            audio_config=dict(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, output_proj_dims=32,
+                              subsampling_conv_channels=(8, 8)))
         return save_model(Gemma4ForConditionalGeneration(config), folder)
     return save_model(Gemma4ForCausalLM(config), folder)
 
@@ -226,6 +231,28 @@ def test_a_drafter_for_another_target_is_refused(tiny, drafter_folder, tmp_path)
         engine_module._load_assistant_model(make_drafter(tmp_path, backbone=64), None, tiny.model, tiny.tokenizer, {})
     with pytest.raises(ValueError, match="made for a Gemma 4 model, not for qwen3"):
         engine_module._load_assistant_model(drafter_folder, None, SimpleNamespace(config=Qwen3Config()), tiny.tokenizer, {})
+
+
+def test_the_vision_and_audio_towers_are_not_loaded(gemma4, tmp_path):
+    import torch
+    from safetensors.torch import load_file
+    from api.src.main.registry import safetensors_stats
+    from api.src.main.models.gemma4_assistant import TOWER_PREFIXES
+
+    folder = make_target(tmp_path, multimodal=True)
+    tensors = load_file(f"{folder}/model.safetensors")
+    towers = {key: value for key, value in tensors.items() if key.startswith(TOWER_PREFIXES)}
+    assert {key.split(".")[1] for key in towers} == {"vision_tower", "audio_tower", "embed_vision", "embed_audio"}
+
+    engine = load(folder, None)
+    loaded = engine.model.state_dict()
+    assert {key.replace("model.language_model.", "model.") for key in tensors.keys() - towers.keys()} == set(loaded)
+    for key, value in tensors.items():
+        if key not in towers:
+            assert torch.equal(loaded[key.replace("model.language_model.", "model.")], value), key
+    # The estimate made before loading counts the same tensors.
+    assert safetensors_stats(folder, TOWER_PREFIXES)[0] == sum(value.numel() for value in loaded.values())
+    assert safetensors_stats(folder)[0] > safetensors_stats(folder, TOWER_PREFIXES)[0]
 
 
 def test_the_registry_serves_gemma4_and_not_its_drafter():
