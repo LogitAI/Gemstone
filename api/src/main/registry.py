@@ -68,6 +68,9 @@ class AssistantEntry:
     download_size: int  # bytes of the files a pull fetches (weights, tokenizer, config), shown before a download
 
 
+GEMMA4_E2B_ASSISTANT = AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228)
+GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092)
+
 # The assistant models of a target, the preferred one first. They are used only when they are in the local
 # store: nothing downloads them but a pull by their own name.
 ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
@@ -75,8 +78,10 @@ ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
         AssistantEntry("Qwen/Qwen3-0.6B", "autoregressive", 1_519_182_365),
         AssistantEntry("z-lab/Qwen3-4B-DFlash-b16", "diffusion", 1_074_861_665),
     ),
-    "google/gemma-4-E2B-it": (AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228),),
-    "google/gemma-4-E4B-it": (AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092),),
+    "google/gemma-4-E2B-it": (GEMMA4_E2B_ASSISTANT,),
+    "google/gemma-4-E4B-it": (GEMMA4_E4B_ASSISTANT,),
+    "google/gemma-4-E2B-it-qat-mobile-transformers": (GEMMA4_E2B_ASSISTANT,),
+    "google/gemma-4-E4B-it-qat-mobile-transformers": (GEMMA4_E4B_ASSISTANT,),
 }
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama

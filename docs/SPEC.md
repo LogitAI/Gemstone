@@ -871,7 +871,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
   in-app engine (S3.1). The registry's `ASSISTANTS` names the drafters of a target, the preferred one first:
   for `Qwen/Qwen3-4B` `Qwen/Qwen3-0.6B`, then the diffusion drafter `z-lab/Qwen3-4B-DFlash-b16`, which had fewer
   tokens accepted per pass in the measurement on #309, above all in Korean. For `google/gemma-4-E2B-it` and
-  `google/gemma-4-E4B-it` it is the drafter made for each. The drafters are not listed as models to chat with.
+  `google/gemma-4-E4B-it` it is the drafter made for each, also for their phone checkpoints
+  (`...-qat-mobile-transformers`), which have none of their own; how many tokens those accept is not measured. The drafters are not listed as models to chat with.
 - **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
   pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
   `assistants` with `hf_id`, `kind`, `download_size` (bytes of all files a pull fetches) and `downloaded`, and its
