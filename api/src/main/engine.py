@@ -23,6 +23,8 @@ import random
 import threading
 import time
 
+from .kv_cache import growing_cache, static_cache, takes_static_cache
+
 
 logger = logging.getLogger("gemstone.engine")  # under `gemstone`, which configure_logging prints (#282)
 
@@ -126,6 +128,7 @@ class Engine:
     """
 
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
+    _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
 
     def __init__(
         self,
@@ -149,6 +152,7 @@ class Engine:
         assistant_model: Optional[str] = None,
         num_assistant_tokens: Optional[int] = None,
         speculation: str = "off",
+        compiled: bool = True,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -164,6 +168,7 @@ class Engine:
         DFlash drafter was trained for) for the requests that ask for it (`draft=True`, SPEC S1.18).
         `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
         request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
+        `compiled=False` keeps torchnative from compiling the model for the exclusive path in the background.
         """
         if speculation not in SPECULATION:
             raise ValueError(f"speculation must be one of {', '.join(SPECULATION)}, got {speculation!r}.")
@@ -224,6 +229,8 @@ class Engine:
                 logger.warning("Continuous batching is off for %s: %s", model_id, e)
 
         phases.mark("batching")
+        if compiled and str(device) == "cpu":
+            self._compiled = _compile_in_background(self.model)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -242,7 +249,13 @@ class Engine:
         return self._batcher is not None
 
     def close(self):
-        """ Stop the batching loop and release its KV cache. The engine keeps serving on the exclusive path. """
+        """
+        Stop the batching loop and release its KV cache, and let go of the compiled model. The engine keeps
+        serving on the exclusive path.
+        """
+        if self._compiled is not None:
+            fast, self._compiled = self._compiled, None
+            fast.torchnative_compile["background"].stop()
         if self._batcher is not None:
             batcher, self._batcher = self._batcher, None
             batcher.close()
@@ -433,11 +446,16 @@ class Engine:
                 stopping_criteria=StoppingCriteriaList([_Stop()]),
                 pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
             )
+            # The compiled model takes what it was compiled for: `generate` as this method calls it.
+            model = self._compiled if self._compiled is not None and not kwargs else self.model
+            past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
+            if model is not self.model:
+                generation_kwargs["past_key_values"] = static_cache(model, prompt_length + max_new_tokens, past_kv)
             if session_kv is not None:
-                past_kv = session_kv.prepare(self.model_id, input_ids)
                 generation_kwargs["return_dict_in_generate"] = True
                 generation_kwargs["use_cache"] = True
-                if past_kv is not None:
+                if past_kv is not None and model is self.model:
+                    past_kv = growing_cache(model, past_kv)
                     generation_kwargs["past_key_values"] = past_kv
             if temperature > 0:
                 generation_kwargs.update(logits_processor=LogitsProcessorList([_ExclusiveSampler(
@@ -457,7 +475,7 @@ class Engine:
                 try:
                     drafting = "assistant_model" in generation_kwargs and "past_key_values" in generation_kwargs
                     with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext():
-                        result = self.model.generate(**generation_kwargs)
+                        result = model.generate(**generation_kwargs)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
                         past = getattr(result, "past_key_values", None)
@@ -500,6 +518,18 @@ class Engine:
                 share(batcher.start, batcher.stop)
                 yield from batcher.run(
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
+
+
+def _compile_in_background(model):
+    """
+    A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
+    uncompiled until the graphs are ready. PyTorch, and a torchnative without it, have none.
+    """
+    try:
+        from torchnative.compile import in_background
+    except ImportError:
+        return None
+    return in_background(model) if takes_static_cache(model) else None
 
 
 @contextmanager
