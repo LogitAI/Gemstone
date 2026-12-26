@@ -82,7 +82,8 @@ def load(target, drafter, **kwargs):
     import torch
 
     return engine_module.Engine(target, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE,
-                                local_files_only=True, assistant_model=drafter, **{"batching": False, **kwargs})
+                                local_files_only=True, assistant_model=drafter,
+                                **{"batching": False, "num_assistant_tokens": BLOCK if drafter else None, **kwargs})
 
 
 @pytest.fixture(scope="module")
@@ -210,10 +211,72 @@ def test_cancel_in_the_middle_of_a_reply(tiny, monkeypatch):
 
 
 def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter_folder):
-    assert tiny._assistant_model.generation_config.num_assistant_tokens == BLOCK
     assert tiny.context_length == 512
-    chosen = engine_module._load_assistant_model(drafter_folder, 2, tiny.model, tiny.tokenizer, dict(local_files_only=True))
-    assert chosen.generation_config.num_assistant_tokens == 2
+    for asked, expected in ((None, 2 if TEST_DEVICE == "cpu" else BLOCK), (3, 3)):
+        chosen = engine_module._load_assistant_model(drafter_folder, asked, tiny.model, tiny.tokenizer, dict(local_files_only=True))
+        assert chosen.generation_config.num_assistant_tokens == expected
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+@pytest.mark.parametrize("session", [False, True])
+def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, kind, session):
+    request, ask = REQUESTS[kind], [{"role": "user", "content": PROMPTS[0]}]
+    kvs = [SessionKVCache() if session else None for _ in range(2)]
+    drafts = []
+    hook = tiny._assistant_model.register_forward_hook(lambda *_: drafts.append(1))
+    monkeypatch.setattr(tiny, "speculation", "auto")
+    counts, replies = [], []
+    try:
+        for plain_speed, kv in ((1e-9, kvs[0]), (1e9, kvs[1])):
+            speeds = engine_module._DraftSpeeds()
+            speeds._plain = plain_speed
+            monkeypatch.setattr(tiny, "_speeds", speeds)
+            drafts.clear()
+            replies.append("".join(tiny(ask, max_new_tokens=60, session_kv=kv, **request)))
+            counts.append(len(drafts))
+            if session:  # the next turn finds a cache it can use
+                replies[-1] += "|" + "".join(tiny(ask, draft=False, max_new_tokens=20, session_kv=kv, **request))
+    finally:
+        hook.remove()
+    assert replies[0] == replies[1] and replies[0]
+    assert 0 < counts[1] < counts[0] / 2
+    # A request that asks for the drafter keeps it.
+    drafts.clear()
+    hook = tiny._assistant_model.register_forward_hook(lambda *_: drafts.append(1))
+    try:
+        "".join(tiny(ask, draft=True, max_new_tokens=60, **request))
+    finally:
+        hook.remove()
+    assert len(drafts) == counts[0]
+    if session:
+        assert kvs[0].seq_length() == kvs[1].seq_length()
+
+
+@pytest.mark.parametrize("session", [False, True])
+def test_a_drafting_request_runs_on_the_compiled_model(tiny, monkeypatch, session):
+    if tiny._compiled is None or not tiny._compiled_drafts:
+        pytest.skip("this torch does not compile the check of drafted tokens (torchnative#623)")
+    background = tiny._compiled.torchnative_compile["background"]
+    assert background.wait(120), background.error
+    fast, calls = tiny._compiled, []
+    hook = fast.register_forward_hook(lambda *_: calls.append(1))
+    kv = SessionKVCache() if session else None
+    prompt = PROMPTS[0]
+    try:
+        for turn in ("w5 w6", "w7", ""):
+            for request in REQUESTS.values():
+                ask = lambda **how: "".join(tiny([{"role": "user", "content": prompt}], max_new_tokens=40, **request, **how))  # noqa: E731
+                held, tiny._compiled = tiny._compiled, None
+                try:
+                    plain = ask(draft=False)
+                finally:
+                    tiny._compiled = held
+                calls.clear()
+                assert ask(draft=True, session_kv=kv) == plain
+                assert calls, "the request ran on the uncompiled model"
+            prompt += f" {plain} {turn}"
+    finally:
+        hook.remove()
 
 
 def test_a_drafter_with_ordered_embeddings(gemma4, tmp_path_factory, monkeypatch):
