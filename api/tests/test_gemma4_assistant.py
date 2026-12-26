@@ -244,6 +244,33 @@ def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, 
         assert kvs[0].seq_length() == kvs[1].seq_length()
 
 
+@pytest.mark.parametrize("session", [False, True])
+def test_a_drafting_request_runs_on_the_compiled_model(tiny, monkeypatch, session):
+    if tiny._compiled is None or not tiny._compiled_drafts:
+        pytest.skip("this torch does not compile the check of drafted tokens (torchnative#623)")
+    background = tiny._compiled.torchnative_compile["background"]
+    assert background.wait(120), background.error
+    fast, calls = tiny._compiled, []
+    hook = fast.register_forward_hook(lambda *_: calls.append(1))
+    kv = SessionKVCache() if session else None
+    prompt = PROMPTS[0]
+    try:
+        for turn in ("w5 w6", "w7", ""):
+            for request in REQUESTS.values():
+                ask = lambda **how: "".join(tiny([{"role": "user", "content": prompt}], max_new_tokens=40, **request, **how))  # noqa: E731
+                held, tiny._compiled = tiny._compiled, None
+                try:
+                    plain = ask(draft=False)
+                finally:
+                    tiny._compiled = held
+                calls.clear()
+                assert ask(draft=True, session_kv=kv) == plain
+                assert calls, "the request ran on the uncompiled model"
+            prompt += f" {plain} {turn}"
+    finally:
+        hook.remove()
+
+
 def test_a_drafter_with_ordered_embeddings(gemma4, tmp_path_factory, monkeypatch):
     """ The drafters of E2B and E4B compute the logits of a few groups of tokens only. """
     engine = load(make_target(tmp_path_factory.mktemp("target")), make_drafter(tmp_path_factory.mktemp("drafter"), ordered=True))
