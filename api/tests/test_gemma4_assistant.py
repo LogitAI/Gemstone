@@ -350,7 +350,8 @@ def test_a_quantised_target_drafts_and_replies_the_same(gemma4, tmp_path, drafte
     if reason:
         pytest.skip(reason)
     engine = load(make_quantised_target(tmp_path), drafter_folder)
-    assert hasattr(engine.model.get_input_embeddings(), "embedding_quantized")
+    from transformers.integrations.gemma_quant import QuantizedEmbedding
+    assert isinstance(engine.model.get_input_embeddings(), QuantizedEmbedding)
     drafted = []
     engine._assistant_model.register_forward_hook(lambda *_: drafted.append(1))
     replies = []

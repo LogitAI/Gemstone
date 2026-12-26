@@ -427,17 +427,21 @@ class Engine:
         gate, batcher, stop = self._gate, self._batcher, threading.Event()
         prompt_length = len(input_ids)
         accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
-        ends = self.model.generation_config.eos_token_id
-        ends = ends if isinstance(ends, (list, tuple)) else [ends]
+        ends = ()  # the tokens that end a reply, asked for only where one may be given up and continued
+        if pace is not None:
+            eos = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
+            ends = eos if isinstance(eos, (list, tuple)) else () if eos is None else (eos,)
 
         class _Stop(StoppingCriteria):
             def __call__(self, input_ids, scores, **_):
                 if stop.is_set() or (cancel is not None and cancel.is_set()):
                     return True
                 if batch_params is None or not gate.batch_waits():
+                    if pace is None:
+                        return False
                     length = input_ids.shape[1]
                     complete = length - prompt_length >= max_new_tokens or int(input_ids[0, -1]) in ends
-                    return pace is not None and not complete and pace.gives_up(length)
+                    return not complete and pace.gives_up(length)
                 tokens = input_ids[0, prompt_length:].tolist()
                 if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
                     return False  # the reply is complete: `generate` ends it
