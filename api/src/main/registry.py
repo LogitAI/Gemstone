@@ -32,7 +32,7 @@ import threading
 import time
 
 from .engine import ModelBusy  # noqa: F401  (a load, or a request, that waited for a busy model; defined with the engine)
-from .models.gemma4_assistant import TOWER_PREFIXES
+from .models.gemma4_assistant import TOWER_PREFIXES, has_unused_towers
 
 @dataclass(frozen=True)
 class CatalogueEntry:
@@ -481,7 +481,7 @@ class HFStore:
             template = next((t.get("template", "") for t in template if t.get("name") == "default"), "")
         key = (repo.repo_id, path)  # the snapshot path holds the cache location and the revision hash
         if key not in HFStore._stats:
-            HFStore._stats[key] = safetensors_stats(path, TOWER_PREFIXES if config.get("model_type") == "gemma4" else ())
+            HFStore._stats[key] = safetensors_stats(path, TOWER_PREFIXES if has_unused_towers(config) else ())
         params, weight_bytes, dtype = HFStore._stats[key]
         return LocalModel(
             hf_id=repo.repo_id,

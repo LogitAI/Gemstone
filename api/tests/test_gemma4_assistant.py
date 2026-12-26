@@ -255,6 +255,13 @@ def test_the_vision_and_audio_towers_are_not_loaded(gemma4, tmp_path):
     assert safetensors_stats(folder)[0] > safetensors_stats(folder, TOWER_PREFIXES)[0]
 
 
+def test_a_quantised_checkpoint_and_another_model_load_whole():
+    whole = {"model_type": "gemma4", "text_config": {"model_type": "gemma4_text"}}
+    assert set(engine_module.text_only(whole)) == {"config", "key_mapping"}
+    assert engine_module.text_only({**whole, "quantization_config": {"quant_method": "gemma"}}) == {}
+    assert engine_module.text_only({"model_type": "gemma4_text"}) == engine_module.text_only({"model_type": "qwen3"}) == {}
+
+
 def test_the_registry_serves_gemma4_and_not_its_drafter():
     from api.src.main.registry import is_causal_lm
 

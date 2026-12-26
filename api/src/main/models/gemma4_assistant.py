@@ -16,13 +16,21 @@ def is_gemma4_assistant(config: dict) -> bool:
     return config.get("model_type") in MODEL_TYPES
 
 
+def has_unused_towers(config: dict) -> bool:
+    """
+    Whether `text_only` leaves towers out. Not for a checkpoint that is quantised already
+    (`google/gemma-4-*-qat-mobile-transformers`): its settings go by the names of the whole model's modules.
+    """
+    return config.get("model_type") == "gemma4" and bool(config.get("text_config")) and not config.get("quantization_config")
+
+
 def text_only(config: dict) -> dict:
     """
     What `from_pretrained` needs besides the name to load a Gemma 4 checkpoint's language model alone, for a
     `config.json` that describes one with vision and audio towers; nothing for any other. Gemstone chats in
     text, and the towers of E2B and E4B take 0.95 GB in the checkpoint's own dtype.
     """
-    if config.get("model_type") != "gemma4" or not config.get("text_config"):
+    if not has_unused_towers(config):
         return {}
     from transformers import Gemma4TextConfig
 
