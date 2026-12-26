@@ -226,7 +226,9 @@ def test_replies_are_the_same_during_the_compile_and_with_its_graphs(quantizatio
         assert _talk(engine, SAMPLED)[0] == talk
         # Replies of new lengths, a session and a rewind: no request compiles, none runs without a graph.
         assert compiler.stats["translate"] == made
-        assert compiler.stats.get("missed", 0) == missed
+        # A model whose last layers share keys and values reads a session's first token uncompiled: three sessions.
+        shares = getattr(engine.model.config.get_text_config(decoder=True), "num_kv_shared_layers", 0)
+        assert compiler.stats.get("missed", 0) == missed + (3 if shares else 0)
     finally:
         engine.close()
     assert engine._compiled is None and _reply(engine, ASK, **GREEDY) == want[0]
