@@ -860,14 +860,14 @@ alone (stage A); drafting inside the batch is decided after measuring.
   - `off` (default): never.
   - `on`: a request that finds the model free drafts. A request that finds the model busy joins the
     batch as before, and ends the drafting of the one that runs (hand-over, below).
-  - `auto`: as `on`, but only while drafting is the faster way on this machine. The engine times replies that had
-    the model to themselves and are at least 16 tokens long, from their first chunk to their last: first one
-    without the drafter, then one with it. It takes the faster way from then on and sends every 16th request
-    the other way to measure again. The times start anew when the compiled model takes over (S1.11).
-    A drafting reply that is slower than the replies without the drafter, over at least 16 tokens, goes on
-    without it, on the same cache, to its end: how many tokens are accepted depends on the text. transformers'
-    `num_assistant_tokens_schedule` cannot do this: it never goes below one drafted token, and Gemma 4's drafting
-    does not read it. `on` and `draft=True` always draft to the end.
+  - `auto`: as `on`, but only where drafting is the faster way. The engine times a reply without the drafter first,
+    from its first chunk to its last, one that had the model to itself and is at least 16 tokens long. From then on
+    every request drafts, and one that is slower than that over at least 16 tokens goes on without the drafter, on
+    the same cache, to its end: how many tokens are accepted depends on the text. After two such replies in a row
+    the next 2 requests do not draft, after three 6, after more 14; a reply that drafts to its end resets that.
+    Every 16th request runs without the drafter, to time it again, and the times start anew when the compiled
+    model takes over (S1.11). transformers' `num_assistant_tokens_schedule` cannot do this: it never goes below
+    one drafted token, and Gemma 4's drafting does not read it. `on` and `draft=True` always draft to the end.
 - **With the compiled model.** Where torchnative can compile the check of the drafted tokens
   (`in_background(model, assistant_model=)`, torchnative#623), a drafting request takes the compiled model once it is
   ready, as other requests do (S1.11). A DFlash drafter, and an older torchnative, draft on the uncompiled model.

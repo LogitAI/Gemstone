@@ -341,7 +341,7 @@ class Engine:
         leaves that to the engine's `speculation`. A drafting request that could have joined the batch goes
         on in it, where its last block ended, as soon as another request waits to join.
         """
-        timed = plain_speed = None
+        timed = pace = None
         plain = not kwargs
         if self.speculation != "off":
             visits, free = self._gate.look()
@@ -349,9 +349,10 @@ class Engine:
             if draft is None:
                 # Drafting runs alone, so a request that finds others at work joins the batch instead.
                 draft = free and plain and (self.speculation == "on" or self._speeds.drafting_is_next())
-            if self.speculation == "auto" and free:
+                if draft and self.speculation == "auto":
+                    pace = _Pace(self._speeds.plain() or 0.0)
+            if self.speculation == "auto" and free and not draft:
                 timed = self._speeds.timed
-                plain_speed = self._speeds.plain() if draft else None
         if draft:
             if self._assistant_model is None:
                 raise ValueError(f"{self.model_id} was loaded without a drafter (assistant_model).")
@@ -402,10 +403,10 @@ class Engine:
         else:
             chunks = self._generate_exclusive(
                 input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                kwargs, session_kv, params, plain_speed,
+                kwargs, session_kv, params, pace,
             )
         if timed is not None:
-            chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
+            chunks = timed(chunks, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
         fast = self._compiled
         # The compile rests while a request runs, a batched one too: they would share the cores.
         with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
@@ -413,12 +414,12 @@ class Engine:
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None, batch_params=None, plain_speed=None,
+        kwargs, session_kv=None, batch_params=None, pace=None,
     ) -> Generator[str, None, None]:
         """
         One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
         the model up at the next step's end when another request waits to join the batch, and goes on in it.
-        With `plain_speed` (tokens per second) a drafting reply that turns out slower goes on without the drafter.
+        With `pace` a drafting reply that turns out slower than one without the drafter goes on without it.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
@@ -426,7 +427,6 @@ class Engine:
         gate, batcher, stop = self._gate, self._batcher, threading.Event()
         prompt_length = len(input_ids)
         accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
-        pace = _Pace(plain_speed) if plain_speed else None
         ends = self.model.generation_config.eos_token_id
         ends = ends if isinstance(ends, (list, tuple)) else [ends]
 
@@ -554,6 +554,8 @@ class Engine:
                     for _ in streamer:  # consume up to the end signal so nothing is left queued
                         pass
                 worker.join()
+            if pace is not None and pace.known:
+                self._speeds.drafted(pace.gave_up)
             if failure:
                 raise failure[0]
             if accepted:
@@ -743,41 +745,53 @@ NO_HUB_CODE = dict(use_kernels=False)
 
 class _DraftSpeeds:
     """
-    How fast replies come with and without the drafter, for `speculation="auto"` (SPEC S1.18). The first
-    request that can be timed runs without it and the second one with it. After that the faster way is taken,
-    and every `RETRY`-th request goes the other way, because the text, the heat of the device and the load change.
+    Which requests draft with `speculation="auto"` (SPEC S1.18). Once it is known how fast replies come without
+    the drafter, every request tries it, and a reply that it slows down goes on without it (`_Pace`). How many
+    tokens are accepted depends on the text, so one such reply says little about the next. After several in a
+    row the drafter rests for some requests, longer each time.
     """
 
-    RETRY = 16
+    RETRY = 16  # every so many requests one runs without the drafter: the heat of the device and the load change
     TOKENS = 16  # a shorter reply says little about the speed
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._speeds: Dict[bool, float] = {}  # drafted -> tokens per second
-        self._requests = 0
         self._compiled = False
+        self._clear()
+
+    def _clear(self) -> None:
+        self._plain: Optional[float] = None  # tokens per second without the drafter
+        self._requests = self._given_up = self._resting = 0
 
     def are_of(self, compiled: bool) -> None:
         """ Start anew when the compiled model takes over: what was timed before says nothing about it. """
         with self._lock:
             if compiled != self._compiled:
-                self._compiled, self._speeds, self._requests = compiled, {}, 0
+                self._compiled = compiled
+                self._clear()
 
     def plain(self) -> Optional[float]:
-        """ Tokens per second without the drafter, once known. """
         with self._lock:
-            return self._speeds.get(False)
+            return self._plain
 
     def drafting_is_next(self) -> bool:
         with self._lock:
-            if len(self._speeds) < 2:
-                return False in self._speeds
+            if self._plain is None:
+                return False
             self._requests += 1
-            faster = self._speeds[True] > self._speeds[False]
-            return faster != (self._requests % self.RETRY == 0)
+            if self._resting:
+                self._resting -= 1
+                return False
+            return self._requests % self.RETRY != 0
 
-    def timed(self, chunks, drafted: bool, tokenizer, alone) -> Generator[str, None, None]:
-        """ `chunks` unchanged; a reply that had the model to itself is timed from its first chunk to its last. """
+    def drafted(self, gave_up: bool) -> None:
+        """ A drafting reply was long enough to tell: whether it went on without the drafter. """
+        with self._lock:
+            self._given_up = self._given_up + 1 if gave_up else 0
+            self._resting = min(2 ** self._given_up - 2, self.RETRY - 2) if gave_up else 0  # 0, 2, 6, 14, 14, ...
+
+    def timed(self, chunks, tokenizer, alone) -> Generator[str, None, None]:
+        """ `chunks` of a reply without the drafter, unchanged; timed from the first to the last if it ran alone. """
         first = last = None
         later = []
         for chunk in chunks:
@@ -792,8 +806,8 @@ class _DraftSpeeds:
         tokens = len(tokenizer("".join(later), add_special_tokens=False)["input_ids"])
         if tokens >= self.TOKENS:
             with self._lock:
-                speed, before = tokens / (last - first), self._speeds.get(drafted)
-                self._speeds[drafted] = speed if before is None else (speed + before) / 2
+                speed = tokens / (last - first)
+                self._plain = speed if self._plain is None else (speed + self._plain) / 2
 
 
 class _Pace:
@@ -804,7 +818,7 @@ class _Pace:
     """
 
     def __init__(self, plain_speed: float):
-        self.plain_speed, self.gave_up, self._start = plain_speed, False, None
+        self.plain_speed, self.known, self.gave_up, self._start = plain_speed, False, False, None
 
     def gives_up(self, length: int) -> bool:
         """ Called after each block with the length of the sequence. """
@@ -815,7 +829,8 @@ class _Pace:
             self._start = now, length
             return False
         tokens = length - self._start[1]
-        self.gave_up = tokens >= _DraftSpeeds.TOKENS and tokens < self.plain_speed * (now - self._start[0])
+        self.known = tokens >= _DraftSpeeds.TOKENS
+        self.gave_up = self.known and tokens < self.plain_speed * (now - self._start[0])
         return self.gave_up
 
 

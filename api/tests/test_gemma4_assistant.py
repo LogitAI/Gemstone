@@ -229,7 +229,7 @@ def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, 
     try:
         for plain_speed, kv in ((1e-9, kvs[0]), (1e9, kvs[1])):
             speeds = engine_module._DraftSpeeds()
-            speeds._speeds = {False: plain_speed, True: 2e9}
+            speeds._plain = plain_speed
             monkeypatch.setattr(tiny, "_speeds", speeds)
             drafts.clear()
             replies.append("".join(tiny(ask, max_new_tokens=60, session_kv=kv, **request)))
@@ -240,6 +240,14 @@ def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, 
         hook.remove()
     assert replies[0] == replies[1] and replies[0]
     assert 0 < counts[1] < counts[0] / 2
+    # A request that asks for the drafter keeps it.
+    drafts.clear()
+    hook = tiny._assistant_model.register_forward_hook(lambda *_: drafts.append(1))
+    try:
+        "".join(tiny(ask, draft=True, max_new_tokens=60, **request))
+    finally:
+        hook.remove()
+    assert len(drafts) == counts[0]
     if session:
         assert kvs[0].seq_length() == kvs[1].seq_length()
 
