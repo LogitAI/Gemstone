@@ -8,7 +8,7 @@ import gemstone.framework.network.authorize
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.utils.io.readUTF8Line
+import io.ktor.utils.io.readLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -46,7 +46,7 @@ class ModelsApi(
             val lines = response.bodyAsChannel()
             var finished = false
             while (true) {
-                val line = lines.readUTF8Line() ?: break
+                val line = lines.readLine() ?: break
                 if (line.isBlank()) continue
                 onProgress(progress.accept(line))
                 finished = Json.parseToJsonElement(line).jsonObject["status"]?.jsonPrimitive?.content == "success"

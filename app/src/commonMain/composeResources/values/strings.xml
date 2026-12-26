@@ -14,7 +14,7 @@
     <!-- Assistant model of the selected model (faster replies) -->
     <string name="assistant_download">Download helper model for faster replies (%1$s)</string>
     <string name="assistant_downloading">Downloading helper model...</string>
-    <string name="assistant_downloading_percent">Downloading helper model... %1$d%%</string>
+    <string name="assistant_downloading_percent">Downloading helper model... %1$d%</string>
     <string name="assistant_downloaded">Helper model for faster replies is ready</string>
     <string name="assistant_remove_desc">Remove the helper model</string>
     <string name="assistant_remove_title">Remove the helper model?</string>

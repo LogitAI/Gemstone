@@ -19,6 +19,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import gemstone.framework.ui.compose.navigation.SwipeBackNavHost
 import gemstone.framework.ui.compose.screen.settings.DeleteChatsDialog
+import gemstone.framework.ui.compose.screen.settings.RemoveAssistantDialog
 import gemstone.framework.ui.compose.screen.settings.NotificationsDialog
 import gemstone.framework.ui.compose.screen.settings.SettingsDialog
 import gemstone.framework.ui.compose.theme.Dimen
