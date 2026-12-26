@@ -332,10 +332,11 @@ Implemented (#84), `api/src/main/engine.py`:
   arguments, or more tokens (prompt + `max_new_tokens`) than the paged KV cache holds.
 - On torchnative and the CPU the exclusive path runs a model that is compiled in the background
   (`torchnative.compile.in_background`, torchnative#582; `Engine(compiled=False)` turns it off). It
-  shares the weights and answers at once: a forward whose graph is not ready yet runs uncompiled, so
-  no request waits for a compile, and the replies are the same before, during and after it. The
-  compile rests while any request runs, batched ones included, for at most a minute in all. Its
-  requests and sessions keep their KV in a preallocated `StaticCache` with room for the prompt and
+  shares the weights. Until all of its graphs are there the engine answers with its own model and a
+  growing cache, so no request waits for a compile, and the replies are the same before, during and
+  after it; a session's KV moves to the other kind of cache at its first request after that. The
+  compile rests while any request runs, batched ones included, for at most a minute in all. The
+  compiled model's requests and sessions keep their KV in a preallocated `StaticCache` with room for the prompt and
   `max_new_tokens`; only the part in use is backed by memory. A request with extra `generate`
   arguments (drafting), an architecture without a plain static cache for every layer (sliding
   windows, Mamba) and a torchnative without `in_background` run uncompiled as before. PyTorch and

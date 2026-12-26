@@ -450,7 +450,11 @@ class Engine:
                 pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
             )
             # The compiled model takes what it was compiled for: `generate` as this method calls it.
-            model = self._compiled if self._compiled is not None and not kwargs else self.model
+            # Until its graphs are there the own model is faster: uncompiled, every token would copy
+            # the whole preallocated cache, which without a token limit has room for the full context.
+            model, fast = self.model, self._compiled
+            if fast is not None and not kwargs and fast.torchnative_compile["background"].ready:
+                model = fast
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
             if model is not self.model:
                 generation_kwargs["past_key_values"] = static_cache(model, prompt_length + max_new_tokens, past_kv)
