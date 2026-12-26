@@ -15,6 +15,7 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 """
 from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
+import inspect
 import itertools
 import logging
 import os
@@ -130,6 +131,7 @@ class Engine:
 
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
+    _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
 
     def __init__(
         self,
@@ -234,7 +236,7 @@ class Engine:
 
         phases.mark("batching")
         if compiled and str(device) == "cpu":
-            self._compiled = _compile_in_background(self.model)
+            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -339,15 +341,17 @@ class Engine:
         leaves that to the engine's `speculation`. A drafting request that could have joined the batch goes
         on in it, where its last block ended, as soon as another request waits to join.
         """
-        timed = None
+        timed = plain_speed = None
         plain = not kwargs
         if self.speculation != "off":
             visits, free = self._gate.look()
+            self._speeds.are_of(self._compiled is not None and self._compiled.torchnative_compile["background"].ready)
             if draft is None:
                 # Drafting runs alone, so a request that finds others at work joins the batch instead.
                 draft = free and plain and (self.speculation == "on" or self._speeds.drafting_is_next())
             if self.speculation == "auto" and free:
                 timed = self._speeds.timed
+                plain_speed = self._speeds.plain() if draft else None
         if draft:
             if self._assistant_model is None:
                 raise ValueError(f"{self.model_id} was loaded without a drafter (assistant_model).")
@@ -398,7 +402,7 @@ class Engine:
         else:
             chunks = self._generate_exclusive(
                 input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                kwargs, session_kv, params,
+                kwargs, session_kv, params, plain_speed,
             )
         if timed is not None:
             chunks = timed(chunks, draft, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
@@ -409,11 +413,12 @@ class Engine:
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None, batch_params=None,
+        kwargs, session_kv=None, batch_params=None, plain_speed=None,
     ) -> Generator[str, None, None]:
         """
         One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
         the model up at the next step's end when another request waits to join the batch, and goes on in it.
+        With `plain_speed` (tokens per second) a drafting reply that turns out slower goes on without the drafter.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
@@ -421,13 +426,18 @@ class Engine:
         gate, batcher, stop = self._gate, self._batcher, threading.Event()
         prompt_length = len(input_ids)
         accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
+        pace = _Pace(plain_speed) if plain_speed else None
+        ends = self.model.generation_config.eos_token_id
+        ends = ends if isinstance(ends, (list, tuple)) else [ends]
 
         class _Stop(StoppingCriteria):
             def __call__(self, input_ids, scores, **_):
                 if stop.is_set() or (cancel is not None and cancel.is_set()):
                     return True
                 if batch_params is None or not gate.batch_waits():
-                    return False
+                    length = input_ids.shape[1]
+                    complete = length - prompt_length >= max_new_tokens or int(input_ids[0, -1]) in ends
+                    return pace is not None and not complete and pace.gives_up(length)
                 tokens = input_ids[0, prompt_length:].tolist()
                 if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
                     return False  # the reply is complete: `generate` ends it
@@ -457,7 +467,8 @@ class Engine:
             # Until its graphs are there the own model is faster: uncompiled, every token would copy
             # the whole preallocated cache, which without a token limit has room for the full context.
             model, fast = self.model, self._compiled
-            if fast is not None and not kwargs and fast.torchnative_compile["background"].ready:
+            takes = not kwargs or self._compiled_drafts and set(kwargs) == {"assistant_model"}
+            if fast is not None and takes and fast.torchnative_compile["background"].ready:
                 model = fast
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
             if model is not self.model:
@@ -479,20 +490,34 @@ class Engine:
                     prompt_length=len(input_ids),
                 )]))
             generation_kwargs.update(kwargs)
+            if pace is not None:
+                generation_kwargs["return_dict_in_generate"] = True
+                generation_kwargs["streamer"] = _PartStreamer(streamer, lambda: pace.gave_up)
 
             failure = []
 
             def run():
                 try:
-                    drafting = "assistant_model" in generation_kwargs and cache_argument() in generation_kwargs
-                    with torch.no_grad(), _only_uncached_input(self.model) if drafting else nullcontext(), \
-                            _assistant_kv(self.model, generation_kwargs.get("assistant_model")):
+                    # torchnative's compiled model sees to both itself (torchnative#623).
+                    drafting = "assistant_model" in generation_kwargs and model is self.model
+                    with torch.no_grad(), \
+                            _only_uncached_input(model) if drafting and cache_argument() in generation_kwargs else nullcontext(), \
+                            _assistant_kv(model, generation_kwargs["assistant_model"]) if drafting else nullcontext():
                         cache = generation_kwargs.get(cache_argument())
                         if model is not self.model and prompt_length > 1 and reads_first_token_alone(model, cache):
                             model.generate(input_ids=inputs[:, :1], attention_mask=torch.ones_like(inputs[:, :1]),
                                            max_new_tokens=1, do_sample=False,
                                            pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
                         result = model.generate(**generation_kwargs)
+                    if pace is not None and pace.gave_up:
+                        rest = {k: v for k, v in generation_kwargs.items() if k not in ("assistant_model", "speculation_type")}
+                        so_far = result.sequences
+                        rest.update({
+                            "input_ids": so_far, "attention_mask": torch.ones_like(so_far),
+                            "max_new_tokens": prompt_length + max_new_tokens - so_far.shape[1],
+                            "streamer": _PartStreamer(streamer, first=False), cache_argument(): getattr(result, cache_argument())})
+                        with torch.no_grad():
+                            result = model.generate(**rest)
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
                         past = getattr(result, cache_argument(), None)
@@ -537,16 +562,23 @@ class Engine:
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
 
 
-def _compile_in_background(model):
+def _compile_in_background(model, assistant_model=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
-    uncompiled until the graphs are ready. PyTorch, and a torchnative without it, have none.
+    uncompiled until the graphs are ready. PyTorch, and a torchnative without it, have none. The second
+    value says whether it was compiled for the drafter too: for a DFlash one, and by a torchnative
+    before #623, it is not, and drafting takes the uncompiled model.
     """
     try:
         from torchnative.compile import in_background
     except ImportError:
-        return None
-    return in_background(model) if takes_static_cache(model) else None
+        return None, False
+    if not takes_static_cache(model):
+        return None, False
+    if assistant_model is None or hasattr(assistant_model.config, "target_layer_ids") \
+            or "assistant_model" not in inspect.signature(in_background).parameters:
+        return in_background(model), False
+    return in_background(model, assistant_model=assistant_model), True
 
 
 def _assistant_kv(model, assistant_model):
@@ -604,8 +636,10 @@ def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[i
     gemma4 = is_gemma4_assistant(config)
     if gemma4:
         _check_gemma4_assistant(assistant_model, config, target)
-        if num_assistant_tokens is None:  # the length its authors chose
-            num_assistant_tokens = _assistant_tokens_of(assistant_model, hub_kwargs)
+        if num_assistant_tokens is None:
+            # On a CPU every drafted token costs, right or wrong. Elsewhere the length its authors chose.
+            on_cpu = target.device.type == "cpu"
+            num_assistant_tokens = 2 if on_cpu else _assistant_tokens_of(assistant_model, hub_kwargs)
     num_assistant_tokens = 4 if num_assistant_tokens is None else num_assistant_tokens
     if num_assistant_tokens < 1:
         raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
@@ -721,6 +755,18 @@ class _DraftSpeeds:
         self._lock = threading.Lock()
         self._speeds: Dict[bool, float] = {}  # drafted -> tokens per second
         self._requests = 0
+        self._compiled = False
+
+    def are_of(self, compiled: bool) -> None:
+        """ Start anew when the compiled model takes over: what was timed before says nothing about it. """
+        with self._lock:
+            if compiled != self._compiled:
+                self._compiled, self._speeds, self._requests = compiled, {}, 0
+
+    def plain(self) -> Optional[float]:
+        """ Tokens per second without the drafter, once known. """
+        with self._lock:
+            return self._speeds.get(False)
 
     def drafting_is_next(self) -> bool:
         with self._lock:
@@ -748,6 +794,46 @@ class _DraftSpeeds:
             with self._lock:
                 speed, before = tokens / (last - first), self._speeds.get(drafted)
                 self._speeds[drafted] = speed if before is None else (speed + before) / 2
+
+
+class _Pace:
+    """
+    Whether a drafting reply is slower than one without the drafter. transformers' own settings do not say:
+    `num_assistant_tokens_schedule` never goes below one token, and Gemma 4's drafting ignores it and
+    `assistant_confidence_threshold` both.
+    """
+
+    def __init__(self, plain_speed: float):
+        self.plain_speed, self.gave_up, self._start = plain_speed, False, None
+
+    def gives_up(self, length: int) -> bool:
+        """ Called after each block with the length of the sequence. """
+        now = time.perf_counter()
+        if self.gave_up:
+            return False  # the reply runs without the drafter already
+        if self._start is None:  # the prompt's pass is not the drafter's doing
+            self._start = now, length
+            return False
+        tokens = length - self._start[1]
+        self.gave_up = tokens >= _DraftSpeeds.TOKENS and tokens < self.plain_speed * (now - self._start[0])
+        return self.gave_up
+
+
+class _PartStreamer:
+    """ `streamer` for one of the two `generate` calls of a reply, so that it sees one prompt and one end. """
+
+    def __init__(self, streamer, goes_on=lambda: False, first=True):
+        self._streamer, self._goes_on, self._skip = streamer, goes_on, not first
+
+    def put(self, value):
+        if self._skip:  # `generate` puts what it was given first
+            self._skip = False
+        else:
+            self._streamer.put(value)
+
+    def end(self):
+        if not self._goes_on():
+            self._streamer.end()
 
 
 class _Gate:

@@ -217,3 +217,26 @@ def test_a_reply_that_shared_the_model_is_not_timed():
     assert speeds._speeds == {}
     list(speeds.timed(chunks(), True, tokenizer, lambda: True))
     assert 0 < speeds._speeds[True] < 1000
+
+
+def test_a_reply_is_given_up_only_when_it_is_slower(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(engine_module.time, "perf_counter", lambda: clock[0])
+    for seconds, expected in ((0.15, None), (0.25, 26)):  # two tokens a block, against ten a second
+        pace, at = engine_module._Pace(10.0), None
+        clock[0] = 0.0
+        for length in range(10, 60, 2):
+            if pace.gives_up(length):
+                assert at is None, "given up twice"
+                at = length
+            clock[0] += seconds
+        assert (at, pace.gave_up) == (expected, expected is not None)
+
+
+def test_the_speeds_start_anew_with_the_compiled_model():
+    speeds = engine_module._DraftSpeeds()
+    speeds._speeds = {False: 10.0, True: 20.0}
+    speeds.are_of(False)
+    assert speeds.plain() == 10.0
+    speeds.are_of(True)
+    assert speeds.plain() is None and not speeds.drafting_is_next()

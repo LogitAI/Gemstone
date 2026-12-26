@@ -82,7 +82,8 @@ def load(target, drafter, **kwargs):
     import torch
 
     return engine_module.Engine(target, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE,
-                                local_files_only=True, assistant_model=drafter, **{"batching": False, **kwargs})
+                                local_files_only=True, assistant_model=drafter,
+                                **{"batching": False, "num_assistant_tokens": BLOCK if drafter else None, **kwargs})
 
 
 @pytest.fixture(scope="module")
@@ -210,10 +211,37 @@ def test_cancel_in_the_middle_of_a_reply(tiny, monkeypatch):
 
 
 def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter_folder):
-    assert tiny._assistant_model.generation_config.num_assistant_tokens == BLOCK
     assert tiny.context_length == 512
-    chosen = engine_module._load_assistant_model(drafter_folder, 2, tiny.model, tiny.tokenizer, dict(local_files_only=True))
-    assert chosen.generation_config.num_assistant_tokens == 2
+    for asked, expected in ((None, 2 if TEST_DEVICE == "cpu" else BLOCK), (3, 3)):
+        chosen = engine_module._load_assistant_model(drafter_folder, asked, tiny.model, tiny.tokenizer, dict(local_files_only=True))
+        assert chosen.generation_config.num_assistant_tokens == expected
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+@pytest.mark.parametrize("session", [False, True])
+def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, kind, session):
+    request, ask = REQUESTS[kind], [{"role": "user", "content": PROMPTS[0]}]
+    kvs = [SessionKVCache() if session else None for _ in range(2)]
+    drafts = []
+    hook = tiny._assistant_model.register_forward_hook(lambda *_: drafts.append(1))
+    monkeypatch.setattr(tiny, "speculation", "auto")
+    counts, replies = [], []
+    try:
+        for plain_speed, kv in ((1e-9, kvs[0]), (1e9, kvs[1])):
+            speeds = engine_module._DraftSpeeds()
+            speeds._speeds = {False: plain_speed, True: 2e9}
+            monkeypatch.setattr(tiny, "_speeds", speeds)
+            drafts.clear()
+            replies.append("".join(tiny(ask, max_new_tokens=60, session_kv=kv, **request)))
+            counts.append(len(drafts))
+            if session:  # the next turn finds a cache it can use
+                replies[-1] += "|" + "".join(tiny(ask, draft=False, max_new_tokens=20, session_kv=kv, **request))
+    finally:
+        hook.remove()
+    assert replies[0] == replies[1] and replies[0]
+    assert 0 < counts[1] < counts[0] / 2
+    if session:
+        assert kvs[0].seq_length() == kvs[1].seq_length()
 
 
 def test_a_drafter_with_ordered_embeddings(gemma4, tmp_path_factory, monkeypatch):
