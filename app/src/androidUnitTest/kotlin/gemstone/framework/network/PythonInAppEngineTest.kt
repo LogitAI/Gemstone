@@ -2,6 +2,10 @@ package gemstone.framework.network
 
 import gemstone.framework.ui.viewmodel.ChatMessage
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -68,6 +72,18 @@ class PythonInAppEngineTest {
         val python = FakePython(emptyList())
         PythonInAppEngine(python, "/data/hf", mapOf("x/big" to "q4_0")).models()
         assertTrue(python.executed.any { "quantization={\"x/big\":\"q4_0\"}" in it }, python.executed.toString())
+    }
+
+    @Test
+    fun aCancelledPullClosesItsIteratorAndIsNoResult() = runBlocking {
+        val python = FakePython(List(100_000) { """{"digest": "a", "total": 9, "completed": 1}""" }, json = true)
+        val started = CompletableDeferred<Unit>()
+        var result: Result<Unit>? = null
+        val pull = launch(Dispatchers.Default) { result = PythonInAppEngine(python, "/data/hf").pull("x/helper") { started.complete(Unit) } }
+        started.await()
+        pull.cancelAndJoin()
+        assertEquals(null, result)
+        assertTrue(".close()" in python.executed.last(), python.executed.last())
     }
 
     @Test

@@ -44,6 +44,9 @@ class AssistantStatusTest {
         assertEquals(0.25f, fraction(first, 50))
         assertEquals(1f, fraction(first, 999))
         assertNull(fraction(first.copy(downloadSize = 0), 50))
+        assertEquals(AssistantStatus.Downloading(first, 0.25f, cancelling = true),
+            AssistantStatus.of(model(first), mapOf(first.id to 50L), listOf(first.id)))
+        assertEquals(AssistantStatus.Available(first), AssistantStatus.of(model(first), emptyMap(), listOf(first.id)))
     }
 
     @Test

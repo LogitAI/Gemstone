@@ -52,20 +52,22 @@ data class AssistantInfo(val id: String, val downloadSize: Long, val downloaded:
 /** What the app offers for the assistant model of a chat model (SPEC S2.5). */
 sealed interface AssistantStatus {
     data class Available(val assistant: AssistantInfo) : AssistantStatus
-    /** [fraction] is from 0 to 1, or null while the size is not known. */
-    data class Downloading(val assistant: AssistantInfo, val fraction: Float?) : AssistantStatus
+    /** [fraction] is from 0 to 1, or null while the size is not known. [cancelling]: the user stopped it. */
+    data class Downloading(val assistant: AssistantInfo, val fraction: Float?, val cancelling: Boolean = false) : AssistantStatus
     data class Downloaded(val assistant: AssistantInfo) : AssistantStatus
 
     companion object {
         /**
-         * The status for [model], where [downloads] has the bytes so far of each download under way. Null
+         * The status for [model], where [downloads] has the bytes so far of each download under way, and
+         * [cancelling] the ones among them that the user stopped. Null
          * when there is nothing to offer: no assistant is known, or the engine would not use it.
          */
-        fun of(model: ModelInfo?, downloads: Map<String, Long>): AssistantStatus? {
+        fun of(model: ModelInfo?, downloads: Map<String, Long>, cancelling: Collection<String> = emptyList()): AssistantStatus? {
             if (model == null || model.speculation == "off") return null
             model.assistants.firstOrNull { it.id in downloads }?.let {
                 val size = it.downloadSize
-                return Downloading(it, if (size > 0) (downloads.getValue(it.id).toFloat() / size).coerceIn(0f, 1f) else null)
+                val fraction = if (size > 0) (downloads.getValue(it.id).toFloat() / size).coerceIn(0f, 1f) else null
+                return Downloading(it, fraction, it.id in cancelling)
             }
             model.assistants.firstOrNull { it.downloaded }?.let { return Downloaded(it) }
             return model.assistants.firstOrNull()?.let { Available(it) }
