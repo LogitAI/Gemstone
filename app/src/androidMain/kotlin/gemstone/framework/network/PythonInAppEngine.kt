@@ -75,6 +75,14 @@ class PythonInAppEngine(
         parseModels(python.eval("json.dumps(gemstone_ondevice.models())"))
     }
 
+    /** `gemstone_ondevice.pull_plan`; a Python exception becomes the failure. */
+    override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureConfigured()
+            DownloadPlan.parse(python.eval("json.dumps(gemstone_ondevice.pull_plan(${literal(modelId)}))"))
+        }
+    }
+
     /** `gemstone_ondevice.pull_steps`: downloads into [modelsDir]; a Python exception becomes the failure. */
     override suspend fun pull(modelId: String, onProgress: (Long) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         try {

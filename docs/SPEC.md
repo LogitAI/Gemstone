@@ -50,7 +50,7 @@ with every change since. S1.11–S1.16 and S3.4 also record the maintainer's dec
 ### S1.2 Model catalogue: `implemented` · G5
 
 - `GET /api/models` returns the models the registry (S1.14) knows, keyed by id, each with
-  `model_name` and `model_description` (and `assistants` where S1.18 names some): Gemstone's catalogue, `qwen3` and `default` (an alias of
+  `model_name`, `model_description`, `downloaded` (its weights are in the local store; absent for a derived model) (and `assistants` where S1.18 names some): Gemstone's catalogue, `qwen3` and `default` (an alias of
   `qwen3`), then every other causal-LM model in the local store under its Hugging Face id (S1.14:
   bert, vision and other non-causal repos in the cache are not listed, #119; Gemma 4 is, for its text), and the derived models
   of listed ones. `GET /v1/models` lists the same ids (S1.10). (`llama3` was removed with the GGUF
@@ -535,6 +535,9 @@ Implemented (M3 scope, #66; several resident models and derived models, #75),
   revision `main`: huggingface_hub then writes `refs/main`, which an offline load of the default
   revision (`local_files_only=True`) resolves through. A model fetched on first use (a catalogue
   name over the WebSocket or the OpenAI API, or `acquire(fetch=True)`) takes the same path.
+  A pull whose missing files do not fit on the disk is refused before the first one (#328): `registry.NotEnoughSpace`,
+  answered like a failed download, with a text that has both sizes. `GET /api/pull?model=` (Gemstone's own, not Ollama's)
+  tells it beforehand: `model` (the Hugging Face id), `size`, `download_size` (what is not in the store) and `free_space` in bytes, and `downloaded`.
   A repository whose Hub file list has no `*.safetensors` (only `.bin`, GGUF, ...) is refused
   **before anything is downloaded** (#119): `registry.UnsupportedModel`, answered as an Ollama
   stream line `{"error": ...}` or, with `stream: false`, HTTP 400 `{"error": ...}`.
@@ -1061,6 +1064,14 @@ one to chat with. The sizes and names come from the model list. With the server'
 progress, stops it and removes the files it had. Closing the connection of a `POST /api/pull` stops that download too (with Xet only when no
 other download runs in the process, because Xet can end all of them or none); the
 files that were complete stay for a later pull, and the one that was not starts anew.
+
+**Downloading a chat model (#328).** The button next to the title "Models" shows a field for a model name (a Hugging Face
+id or a catalogue name). Checking it shows the size of the download and the free space where the models are stored; only
+then a button downloads it. A model that does not fit gets a text with both numbers and no button, and one that is there is
+said to be. Progress and cancelling work as for the helper model. Below, each downloaded model has a button to
+remove it, which asks first; a derived model is not listed there. An update of a downloaded model is not offered: remove
+it and download it again. Code: `ModelManagement.kt`, `DownloadPlan` in `ModelCatalog.kt`. Test: `ModelManagementTest`.
+
 Code: `AssistantStatus` and `PullProgress` in `ModelCatalog.kt`, `AIModelViewModel`, `SideScreen.kt`. Tests:
 `AssistantStatusTest` (commonTest), `InAppPullTest`, `ModelsApiTest` (desktopTest).
 
@@ -1231,9 +1242,9 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   `hub/`) with the same `HFStore.download` that `POST /api/pull` uses, so the server and the app share one path;
   an unknown repository raises `LookupError`. `inapp.pull_steps(model_id)` does the same and yields the progress
   events of `POST /api/pull`; `InAppEngine.pull(modelId, onProgress): Result<Unit>` calls it, and
-  `AIModelViewModel.pullModel` on the in-app transport calls the engine instead of the server, notifies success
-  or failure (S2.10) and reloads the device's model list, as the server path does. Pulling is the one in-app
-  call that uses the network; `models()` and `chat()` still never download. `inapp.delete(model_id)` removes a model. Tests: `api/tests/test_inapp.py`
+  `AIModelViewModel.downloadModel` on the in-app transport calls the engine instead of the server, notifies success
+  or failure (S2.10) and reloads the device's model list, as the server path does. `inapp.pull_plan(model_id)` gives the answer of `GET /api/pull`. These are the in-app
+  calls that use the network; `models()` and `chat()` still never download. `inapp.delete(model_id)` removes a model. Tests: `api/tests/test_inapp.py`
   (a fake store, no network), `app/src/desktopTest/kotlin/gemstone/framework/network/InAppPullTest.kt`.
 - **Not yet:** an `InAppEngine` that runs `api/src/main/engine.py` through Python Multiplatform, the
   Python packages in the app, and model storage on the device. Means (owner, 2026-11-22: "배포된

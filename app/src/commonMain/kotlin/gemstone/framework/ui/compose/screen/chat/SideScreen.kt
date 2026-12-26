@@ -5,11 +5,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -99,7 +97,7 @@ fun SideScreen(
         ) {
             SubtitleText(stringResource(Res.string.sidebar_models_section))
             SecondaryFluxIconButton(
-                onClick = {},
+                onClick = { AIModelViewModel.toggleModelManagement() },
                 iconResource = IconResource.Drawable(Res.drawable.sliders),
                 iconDescription = stringResource(Res.string.sidebar_models_section_desc),
                 elevation = ButtonDefaults.elevatedButtonElevation(0.4.dp),
@@ -155,6 +153,8 @@ fun SideScreen(
                 }
             }
         }
+
+        if (AIModelViewModel.managingModels) ModelManagement()
 
         AIModelViewModel.assistantStatus?.let { AssistantRow(it) }
 
@@ -227,28 +227,13 @@ private fun AssistantRow(status: AssistantStatus) {
         ) {
             BodyText(stringResource(Res.string.assistant_download, formatSize(status.assistant.downloadSize)))
         }
-        is AssistantStatus.Downloading -> Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        is AssistantStatus.Downloading -> {
             val fraction = status.fraction
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BodyText(
-                    when {
-                        status.cancelling -> stringResource(Res.string.assistant_cancelling)
-                        fraction == null -> stringResource(Res.string.assistant_downloading)
-                        else -> stringResource(Res.string.assistant_downloading_percent, (fraction * 100).toInt())
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                if (!status.cancelling) SecondaryFluxIconButton(
-                    onClick = { AIModelViewModel.cancelAssistantDownload(status.assistant) },
-                    iconResource = IconResource.Vector(Icons.Default.Close),
-                    iconDescription = stringResource(Res.string.assistant_cancel_desc),
-                    modifier = Modifier,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    elevation = ButtonDefaults.elevatedButtonElevation(0.dp)
-                )
-            }
-            if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            DownloadProgress(
+                if (fraction == null) stringResource(Res.string.assistant_downloading)
+                else stringResource(Res.string.assistant_downloading_percent, (fraction * 100).toInt()),
+                fraction, status.cancelling, modifier
+            ) { AIModelViewModel.cancelDownload(status.assistant.id) }
         }
         is AssistantStatus.Downloaded -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
             BodyText(stringResource(Res.string.assistant_downloaded), modifier = Modifier.weight(1f))

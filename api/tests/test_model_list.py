@@ -107,6 +107,9 @@ def test_registry_models_hides_other_repos_but_keeps_catalogue_and_aliases(hub):
     ids = [m["id"] for m in reg.models()]
     assert "someone/lm" in ids and "mine:latest" in ids and "qwen3" in ids and "default" in ids
     assert "google/bert" not in ids and "bert-copy:latest" not in ids
+    downloaded = {m["id"]: m.get("downloaded") for m in reg.models()}
+    assert downloaded["someone/lm"] is True and downloaded["qwen3"] is False
+    assert downloaded["mine:latest"] is None, "a derived model has no weights of its own"
 
 
 def test_api_models_and_tags_hide_other_repos(hub, monkeypatch):

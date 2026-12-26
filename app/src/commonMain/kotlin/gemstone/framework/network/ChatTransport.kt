@@ -95,8 +95,11 @@ interface InAppEngine {
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
 
+    /** What [pull] would download, and the free space (`inapp.pull_plan`). Uses the network. */
+    suspend fun pullPlan(modelId: String): Result<DownloadPlan>
+
     /**
-     * Downloads [modelId] onto the device (`inapp.pull_steps`), the one in-app call that uses the network.
+     * Downloads [modelId] onto the device (`inapp.pull_steps`). Only this and [pullPlan] use the network.
      * [onProgress] gets the bytes so far.
      */
     suspend fun pull(modelId: String, onProgress: (Long) -> Unit = {}): Result<Unit>
@@ -122,6 +125,9 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
 
     /** The models stored on the device. */
     suspend fun models(): List<ModelInfo> = engine.models()
+
+    /** What [pull] would download, and the free space. */
+    suspend fun pullPlan(modelId: String): Result<DownloadPlan> = engine.pullPlan(modelId)
 
     /** Downloads [modelId] onto the device through the engine. */
     suspend fun pull(modelId: String, onProgress: (Long) -> Unit = {}): Result<Unit> = engine.pull(modelId, onProgress)

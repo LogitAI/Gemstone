@@ -132,6 +132,15 @@ def pull(model_id: str, registry=None) -> str:
     return hf_id
 
 
+def pull_plan(model_id: str, registry=None) -> dict:
+    """
+    What `pull` would download, before it starts: `model` (the Hugging Face id), `size`, `download_size` (what is
+    not here yet) and `free_space` in bytes, and `downloaded`. Uses the network.
+    """
+    reg = _registry(registry)
+    return reg.store.pull_plan(reg.resolve(model_id))
+
+
 def pull_steps(model_id: str, registry=None) -> Iterator[dict]:
     """ `pull`, yielding the progress events of `POST /api/pull`. Closing the iterator stops the download. """
     reg = _registry(registry)

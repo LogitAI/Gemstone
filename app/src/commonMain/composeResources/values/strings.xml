@@ -12,6 +12,17 @@
     <string name="sidebar_search_placeholder">Search chats</string>
 
     <!-- Assistant model of the selected model (faster replies) -->
+    <string name="model_name_placeholder">Hugging Face model, e.g. Org/Model</string>
+    <string name="model_check">Check the size</string>
+    <string name="model_checking">Checking the size...</string>
+    <string name="model_size">%1$s: %2$s to download, %3$s free</string>
+    <string name="model_download">Download (%1$s)</string>
+    <string name="model_already_downloaded">This model is already downloaded</string>
+    <string name="model_no_space">Not enough space: this model needs %1$s and %2$s is free</string>
+    <string name="model_downloading">%1$s: %2$d%</string>
+    <string name="model_remove_desc">Remove %1$s</string>
+    <string name="model_remove_title">Remove this model?</string>
+    <string name="model_remove_text">This deletes %1$s where your models are stored. Your chats stay.</string>
     <string name="assistant_download">Download helper model for faster replies (%1$s)</string>
     <string name="assistant_downloading">Downloading helper model...</string>
     <string name="assistant_downloading_percent">Downloading helper model... %1$d%</string>

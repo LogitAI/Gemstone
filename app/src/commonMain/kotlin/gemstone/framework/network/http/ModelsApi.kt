@@ -1,5 +1,6 @@
 package gemstone.framework.network.http
 
+import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.ModelCatalog
 import gemstone.framework.network.PullProgress
 import gemstone.framework.network.ServerAddress
@@ -35,6 +36,16 @@ class ModelsApi(
         Result.failure(e)
     }
 
+    /** What [pull] would download, and the server's free space, via `GET /api/pull`; returns failure instead of throwing. */
+    suspend fun pullPlan(name: String): Result<DownloadPlan> = request {
+        val response = httpClient.get(address().httpUrl("/api/pull")) {
+            authorize(apiKey())
+            parameter("model", name)
+        }
+        check(response)
+        DownloadPlan.parse(response.bodyAsText())
+    }
+
     /**
      * Downloads a model via `POST /api/pull`, giving [onProgress] the bytes so far; returns failure instead of
      * throwing.
@@ -60,9 +71,8 @@ class ModelsApi(
         check(httpClient.delete(address().httpUrl("/api/delete")) { json("name" to JsonPrimitive(name)) })
     }
 
-    private suspend fun request(block: suspend () -> Unit): Result<Unit> = try {
-        block()
-        Result.success(Unit)
+    private suspend fun <T> request(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

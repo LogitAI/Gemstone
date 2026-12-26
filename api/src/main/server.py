@@ -81,13 +81,13 @@ def index():
 @app.get("/api/models")
 def models():
     """
-    List the models the registry knows (SPEC S1.2): {id: {model_name, model_description}}, and
+    List the models the registry knows (SPEC S1.2): {id: {model_name, model_description, downloaded}}, and
     `assistants` and `speculation` for a model that others can draft for (SPEC S1.18).
     """
     registry = registry_module.registry
     listed = {}
     for m in registry.models():
-        listed[m["id"]] = dict(model_name=m["model_name"], model_description=m["model_description"])
+        listed[m["id"]] = {key: m[key] for key in ("model_name", "model_description", "downloaded") if key in m}
         assistants = registry.assistants(m["hf_id"])
         if assistants:
             listed[m["id"]].update(assistants=assistants, speculation=registry.speculation)

@@ -26,6 +26,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -348,6 +349,14 @@ class UnsupportedModel(ValueError):
     """ A Hugging Face repository Gemstone cannot load (no safetensors weights); a pull refuses it (#119). """
 
 
+class NotEnoughSpace(Exception):
+    """ The disk has no room for a download, which was not started. """
+
+
+def _gigabytes(size: int) -> str:
+    return f"{size / 1e9:.1f} GB" if size >= 999_500_000 else f"{max(1, round(size / 1e6))} MB"
+
+
 @dataclass
 class LocalModel:
     """ A model in the local store. """
@@ -499,18 +508,8 @@ class HFStore:
         for _ in self.download_iter(hf_id):
             pass
 
-    def download_iter(self, hf_id: str) -> Iterator[dict]:
-        """
-        Download the repository's `PULL_PATTERNS` files one by one, yielding Ollama pull progress
-        (`status`, `digest`, `total`, `completed`) before and after each file, and twice a second while
-        its bytes arrive. Closing the iterator stops the download at its next bytes.
-
-        Each file is fetched at the revision `main`, not at the commit hash: huggingface_hub writes
-        `refs/main` only for a named revision, and loading offline with the default revision
-        resolves through that ref. (`snapshot_download` would do the same but report no per-file
-        progress.) A push to `main` in the middle of a pull can leave the files in two snapshots;
-        `is_complete` then rejects the newest one and the next acquire fetches it whole.
-        """
+    def _pull_files(self, hf_id: str) -> List[Tuple[str, int, bool]]:
+        """ The files a pull of `hf_id` consists of: name, bytes, and whether the cache has it. Asks the Hub. """
         import huggingface_hub
         from huggingface_hub.errors import RepositoryNotFoundError
         try:
@@ -523,7 +522,47 @@ class HFStore:
             raise UnsupportedModel(
                 f"model '{hf_id}' has no *.safetensors weights, the only format Gemstone loads "
                 f"(it may ship .bin, GGUF or other weights): nothing was downloaded")
-        for name, size in files:
+        return [(name, size, isinstance(huggingface_hub.try_to_load_from_cache(
+            hf_id, name, cache_dir=self.cache_dir, revision=info.sha), str)) for name, size in files]
+
+    def _free_space(self) -> int:
+        """ The free bytes of the disk that the cache is on. """
+        from huggingface_hub import constants
+        path = os.path.abspath(self.cache_dir or constants.HF_HUB_CACHE)
+        while not os.path.exists(path):  # no download yet
+            path = os.path.dirname(path)
+        return shutil.disk_usage(path).free
+
+    def pull_plan(self, hf_id: str) -> dict:
+        """
+        What a pull of `hf_id` would do, in bytes: `size` of its files, `download_size` of those not in the cache,
+        `free_space` of the disk, and whether the model is `downloaded`. Raises as `download_iter` does.
+        """
+        files = self._pull_files(hf_id)
+        return dict(model=hf_id, size=sum(size for _, size, _ in files),
+                    download_size=sum(size for _, size, cached in files if not cached),
+                    free_space=self._free_space(), downloaded=self.get(hf_id) is not None)
+
+    def download_iter(self, hf_id: str) -> Iterator[dict]:
+        """
+        Download the repository's `PULL_PATTERNS` files one by one, yielding Ollama pull progress
+        (`status`, `digest`, `total`, `completed`) before and after each file, and twice a second while
+        its bytes arrive. Closing the iterator stops the download at its next bytes. Raises `NotEnoughSpace`
+        before the first file when the disk has no room for all that is missing.
+
+        Each file is fetched at the revision `main`, not at the commit hash: huggingface_hub writes
+        `refs/main` only for a named revision, and loading offline with the default revision
+        resolves through that ref. (`snapshot_download` would do the same but report no per-file
+        progress.) A push to `main` in the middle of a pull can leave the files in two snapshots;
+        `is_complete` then rejects the newest one and the next acquire fetches it whole.
+        """
+        import huggingface_hub
+        files = self._pull_files(hf_id)
+        needed, free = sum(size for _, size, cached in files if not cached), self._free_space()
+        if needed > free:
+            raise NotEnoughSpace(f"model '{hf_id}' needs {_gigabytes(needed)} of disk space and {_gigabytes(free)} "
+                                 f"is free: nothing was downloaded")
+        for name, size, _ in files:
             event = dict(status=f"pulling {name}", digest=name, total=size, completed=0)
             yield dict(event)
             with contextlib.closing(_with_progress(lambda bar: huggingface_hub.hf_hub_download(
@@ -721,6 +760,8 @@ class ModelUnavailable(Exception):
     @classmethod
     def from_error(cls, hf_id: str, error: BaseException) -> "ModelUnavailable":
         """ Classify a failure while fetching `hf_id`: offline or connection errors, else a failed download. """
+        if isinstance(error, NotEnoughSpace):
+            return cls(str(error), f"There is not enough disk space for model '{hf_id}'.", False)
         import httpx
         import requests
         from huggingface_hub import constants
@@ -846,17 +887,20 @@ class Registry:
         """
         The models a request can name: Gemstone's catalogue, then every other model in the local
         store under its Hugging Face id, then the derived models whose weights are in the store.
-        Entries: `id`, `hf_id`, `model_name`, `model_description`.
+        Entries: `id`, `hf_id`, `model_name`, `model_description`, and `downloaded` except for a derived model,
+        which has no weights of its own.
         """
-        entries = [dict(id=name, hf_id=e.hf_id, model_name=e.model_name, model_description=e.model_description)
-                   for name, e in CATALOGUE.items()]
+        entries = [dict(id=name, hf_id=e.hf_id, model_name=e.model_name, model_description=e.model_description,
+                        downloaded=False) for name, e in CATALOGUE.items()]
         known = {e.hf_id for e in CATALOGUE.values()}
         local = set()
         for info in self.store.list():
             local.add(info.hf_id)
             if info.hf_id not in known:
                 entries.append(dict(id=info.hf_id, hf_id=info.hf_id, model_name=info.hf_id,
-                                    model_description=f"{info.hf_id} (Hugging Face)"))
+                                    model_description=f"{info.hf_id} (Hugging Face)", downloaded=True))
+        for entry in entries:
+            entry["downloaded"] = entry["hf_id"] in local
         for name, record in sorted(self.aliases.all().items()):
             if record.get("from") in local:
                 entries.append(dict(id=name, hf_id=record["from"], model_name=name,

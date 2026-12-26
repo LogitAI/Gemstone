@@ -13,7 +13,8 @@ import kotlinx.serialization.json.longOrNull
 /**
  * One model offered by the server. [id] is the server id (lowercase, e.g. `qwen3`). [assistants] are the
  * models that can draft for it, the preferred one first, and [speculation] whether the engine uses one that
- * is downloaded: `off`, `on` or `auto` (SPEC S1.18).
+ * is downloaded: `off`, `on` or `auto` (SPEC S1.18). [downloaded]: its weights are where the models are stored,
+ * and are its own (a derived model has none).
  */
 data class ModelInfo(
     val id: String,
@@ -21,6 +22,7 @@ data class ModelInfo(
     val description: String,
     val assistants: List<AssistantInfo> = emptyList(),
     val speculation: String = "off",
+    val downloaded: Boolean = false,
 ) {
     companion object {
         /** The model [id] from its JSON entry, as `GET /api/models` and `inapp.models()` give it. */
@@ -39,6 +41,7 @@ data class ModelInfo(
                     )
                 },
                 entry.text("speculation") ?: "off",
+                entry.text("downloaded") == "true",
             )
         }
     }
@@ -73,6 +76,37 @@ sealed interface AssistantStatus {
             return model.assistants.firstOrNull()?.let { Available(it) }
         }
     }
+}
+
+
+/**
+ * What downloading the model [id] takes, in bytes: [size] of all its files, [downloadSize] of those that are not
+ * there yet, and [freeSpace] where the models are stored.
+ */
+data class DownloadPlan(val id: String, val size: Long, val downloadSize: Long, val freeSpace: Long, val downloaded: Boolean) {
+    val fits get() = downloadSize <= freeSpace
+
+    companion object {
+        /** Parses the answer of `GET /api/pull` and `inapp.pull_plan`. Throws on invalid JSON. */
+        fun parse(body: String): DownloadPlan {
+            val fields = Json.parseToJsonElement(body).jsonObject
+            fun text(key: String) = fields.getValue(key).jsonPrimitive.content
+            return DownloadPlan(text("model"), text("size").toLong(), text("download_size").toLong(),
+                text("free_space").toLong(), text("downloaded").toBoolean())
+        }
+    }
+}
+
+
+/** A download of a chat model under way. [fraction] is from 0 to 1. [cancelling]: the user stopped it. */
+data class ModelDownload(val id: String, val fraction: Float, val cancelling: Boolean)
+
+
+/** The answer for the name in the download field (SPEC S2.5). */
+sealed interface ModelCheck {
+    data object Checking : ModelCheck
+    data class Ready(val plan: DownloadPlan) : ModelCheck
+    data class Failed(val message: String) : ModelCheck
 }
 
 
