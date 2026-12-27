@@ -833,7 +833,7 @@ alone (stage A); drafting inside the batch is decided after measuring.
 
 - `Engine(assistant_model=, num_assistant_tokens=)`, named as in transformers' `generate`, loads an
   autoregressive drafter next to the target, in the
-  target's dtype and on its device. `num_assistant_tokens` (default 4) is the fixed length of a block.
+  target's dtype and on its device. With torchnative on the CPU in float32, the table of Gemma 4's drafter stays in its file in bfloat16, and only the rows a call reads are converted (`torchnative.compile.drafter.table_in_file`). `num_assistant_tokens` (default 4) is the fixed length of a block.
 - When the config of `assistant_model` names the architecture `DFlashDraftModel`, it is a block-diffusion drafter
   (DFlash, arXiv 2602.06036; first model `z-lab/Qwen3-4B-DFlash-b16`), read by our own module
   `api/src/main/models/qwen3_assistant/` for Qwen3 targets (`Qwen3AssistantModel`, `Qwen3AssistantConfig`; the
