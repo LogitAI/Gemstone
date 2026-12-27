@@ -38,7 +38,7 @@ with every change since. S1.11–S1.16 and S3.4 also record the maintainer's dec
   origin; `GEMSTONE_ORIGINS` (comma-separated, `*` allowed) adds more. A request without an `Origin`
   header always passes. A foreign Origin gets no CORS headers, a state-changing request from it is 403,
   and its WebSocket is refused before accept.
-- `GEMSTONE_API_KEY`, when set, requires `Authorization: Bearer <key>` on every HTTP route and on the
+- `GEMSTONE_API_KEY`, when set, requires `Authorization: Bearer <key>` (or `x-api-key: <key>`, S1.19) on every HTTP route and on the
   WebSocket (header or `?api_key=`), except the web assets (`/`, `/chat`, `/static`, `/webpack`,
   `/composeResources`), `HEAD /` and `GET /api/version`. When unset on a non-loopback bind, one
   start-up warning is logged; the server is never blocked (Ollama compatibility).
@@ -1031,6 +1031,55 @@ Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/t
 `api/tests/test_hand_over.py`.
 
 ---
+
+### S1.19 Anthropic-compatible API: `partial` · G5
+
+`POST /v1/messages` (#358, `api/src/main/messages_api.py`) lets Claude Code and other clients of Anthropic's
+Messages API use a local model. The subset is the one Ollama has served since 0.14.0. It is serving only
+(S1.6): the client's system prompt, tools and history reach the chat template as they are, no tool runs here,
+and the built-in harness is not involved.
+
+    ANTHROPIC_BASE_URL=http://127.0.0.1:23100 ANTHROPIC_AUTH_TOKEN=<key, or any word> claude --model qwen3
+
+- **Request.** `model`, `max_tokens` (needed), `messages`, `system` (string or text blocks), `tools`, `thinking`,
+  `temperature`, `top_p`, `top_k`, `stop_sequences`, `stream`, and Ollama's `keep_alive`. Fields the model has no use
+  for (`metadata`, `cache_control`, `output_config`, `context_management`) are accepted and have no effect.
+  - Text blocks beside each other are joined as they are. Blocks keep their order: a `tool_result` is a `tool`
+    message, a `tool_use` a call of the assistant, `thinking` its `reasoning_content` for the template.
+  - `thinking`: `disabled` switches it off, `enabled` and `adaptive` on; left out, the template's default holds
+    (Qwen3 thinks). A thinking budget is not kept.
+  - A tool with `defer_loading` stays out of the prompt until the talk has a `tool_reference` to it or a call of it.
+    The reference then stands for the tool's definition.
+- **Refused with 400 and the reason**, never left out in silence: images, documents and other blocks a text model
+  cannot read, `redacted_thinking`, tools that run on Anthropic's servers, and a `tool_choice` other than `auto`
+  and `none`, since nothing here can force a call.
+- **Reply.** `text`, `thinking` (with an empty `signature`) and `tool_use` blocks. `stop_reason` is `tool_use`,
+  `max_tokens`, `model_context_window_exceeded` when the context ended the answer before `max_tokens`,
+  `stop_sequence`, or `end_turn`. A stream sends `message_start`, `content_block_start`, `content_block_delta`,
+  `content_block_stop`, `message_delta` and `message_stop`; a call comes whole, in one delta. While nothing else can
+  be sent, for example because a long prompt is read, a `ping` goes out every 10 seconds.
+- **Errors** have Anthropic's shape, `{"type": "error", "error": {"type", "message"}, "request_id"}`. A prompt that is too
+  long is a 400 with `prompt is too long: <n> tokens > <m> maximum`, by which Claude Code shortens its history. A
+  server that is busy is a 503 `overloaded_error`, which clients repeat. A model that is not here and cannot be
+  downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
+- The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
+- **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
+  model writes JSON (Qwen3) or tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5). The text says which; for tags the
+  tool's schema says which values are not text. A block that is neither is returned as text.
+- **Prefix reuse with Claude Code.** Its first system block can carry a line `x-anthropic-billing-header`. If that line
+  differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
+  remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.
+
+Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
+
+Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
+behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `q8_0`
+(Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
+requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
+JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
+later ones 24 to 71 s: the 2 GB of kept prompts hold 8,700 of the 12,160 tokens.
+
+Tests: `api/tests/test_messages_api.py` (a scripted engine).
 
 ## 2. Client (`app/`)
 

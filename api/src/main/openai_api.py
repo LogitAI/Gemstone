@@ -25,6 +25,7 @@ from . import registry as registry_module
 from . import security
 from .leases import LeasedStreamingResponse, acquire, once
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
+from .tool_calls import read_call
 
 
 router = APIRouter(prefix="/v1")
@@ -187,8 +188,9 @@ class OutputParser:
     A tag split across chunks is held back until it is complete.
     """
 
-    def __init__(self, parse_tools: bool):
-        self.parse_tools = parse_tools
+    def __init__(self, tools: Optional[List[Dict[str, Any]]]):
+        self.tools = tools
+        self.parse_tools = bool(tools)
         self.state = "content"  # "content" | "reasoning" | "tool"
         self.buffer = ""
         self.trim = {"content": _Trim(), "reasoning": _Trim()}
@@ -198,15 +200,10 @@ class OutputParser:
         return [(channel, text)] if text else []
 
     def _tool_call(self, block: str) -> List[Event]:
-        try:
-            call = json.loads(block)
-            name = call["name"]
-            arguments = call.get("arguments", call.get("parameters", {}))
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        call = read_call(block, self.tools)
+        if call is None:
             return self._emit("content", TOOL_CALL + block + TOOL_CALL_END)
-        if not isinstance(arguments, str):
-            arguments = json.dumps(arguments, ensure_ascii=False)
-        return [("tool_call", {"name": name, "arguments": arguments})]
+        return [("tool_call", {"name": call[0], "arguments": json.dumps(call[1], ensure_ascii=False)})]
 
     def feed(self, text: str) -> List[Event]:
         self.buffer += text
@@ -251,15 +248,17 @@ class _StopMatcher:
         self.stops = [s for s in stops if s]
         self.buffer = ""
         self.stopped = False
+        self.hit: Optional[str] = None  # the sequence that ended it
 
     def feed(self, text: str) -> str:
         if not self.stops:
             return text
         self.buffer += text
-        hits = [i for i in (self.buffer.find(s) for s in self.stops) if i >= 0]
+        hits = [(self.buffer.find(s), s) for s in self.stops if s in self.buffer]
         if hits:
             self.stopped = True
-            ready, self.buffer = self.buffer[:min(hits)], ""
+            at, self.hit = min(hits)
+            ready, self.buffer = self.buffer[:at], ""
             return ready
         keep = _held_back(self.buffer, self.stops)
         ready, self.buffer = self.buffer[:len(self.buffer) - keep], self.buffer[len(self.buffer) - keep:]
@@ -288,7 +287,7 @@ class Generation:
         self.settled: Dict[str, Any] = {}  # the engine puts the limit in force here, the room of the context included
         self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, settled=self.settled,
                                             prefix_owner=owner, **extra, **parameters)
-        self.parser = OutputParser(parse_tools=bool(tools))
+        self.parser = OutputParser(tools)
         self.stopper = _StopMatcher(stops)
         self.raw: List[str] = []
         self.lock = threading.Lock()
@@ -332,18 +331,26 @@ class Generation:
     def _limit(self) -> int:
         return self.settled.get("max_new_tokens", self.max_new_tokens)
 
+    def prompt_tokens(self) -> int:
+        tokenizer = getattr(self.engine, "tokenizer", None)
+        if tokenizer is None:
+            return 0
+        try:
+            text = tokenizer.apply_chat_template(
+                self.messages, tools=self.tools, chat_template=getattr(self.engine, "chat_template", None),
+                add_generation_prompt=True, tokenize=False, **self.template_kwargs,
+            )
+            return len(tokenizer.encode(text, add_special_tokens=False))
+        except Exception:  # usage is informative; never fail a reply over it
+            return 0
+
     def _usage(self) -> Dict[str, int]:
-        prompt = completion = 0
+        prompt, completion = self.prompt_tokens(), 0
         tokenizer = getattr(self.engine, "tokenizer", None)
         if tokenizer is not None:
             try:
                 completion = len(tokenizer.encode("".join(self.raw), add_special_tokens=False))
-                text = tokenizer.apply_chat_template(
-                    self.messages, tools=self.tools, chat_template=getattr(self.engine, "chat_template", None),
-                    add_generation_prompt=True, tokenize=False, **self.template_kwargs,
-                )
-                prompt = len(tokenizer.encode(text, add_special_tokens=False))
-            except Exception:  # usage is informative; never fail a reply over it
+            except Exception:
                 pass
         return dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion)
 
