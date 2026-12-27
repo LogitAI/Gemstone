@@ -231,8 +231,10 @@ def test_cancel_in_the_middle_of_a_reply(tiny, monkeypatch):
         cancel.set()
     part = "".join(pieces)
     assert part and part != whole and whole.startswith(part)
-    # The model is free, its hooks are gone, and the session goes on.
-    assert not tiny.model._forward_hooks and not tiny._assistant_model._forward_pre_hooks
+    # The model is free, the engine's hooks are gone, and the session goes on. The compile in the background
+    # drafts with the same assistant and may have a hook of its own there at any time.
+    hooks = [*tiny.model._forward_hooks.values(), *tiny._assistant_model._forward_pre_hooks.values()]
+    assert not [hook for hook in hooks if hook.__module__.startswith("api.")]
     assert "".join(ask(draft=True, session_kv=kv)) == whole
 
 
