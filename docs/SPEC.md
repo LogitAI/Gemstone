@@ -121,8 +121,9 @@ rendered prompt tokens are compared with the cached token sequence up to their l
 prefix (at most `len(input_ids) - 1`, so at least one token is always prefilled), `cache.crop()`
 removes the trailing tokens beyond that prefix, and `generate` prefills only the remaining suffix.
 When a chat template renders an earlier turn differently (for example, Qwen3 dropping earlier
-`<think>` blocks), the common prefix is shorter and accuracy is preserved. The system-prompt
-timestamp prefix is fixed when the session is created so that the leading tokens stay identical
+`<think>` blocks), the common prefix is shorter and accuracy is preserved. The time a
+conversation began is a system message of its own after the model's system prompt, so that this and the tools,
+which a template writes at its end, are the same tokens in every conversation; it is fixed when the session is created so that the leading tokens stay identical
 across turns of the same session. A session's KV cache is freed when the session closes or expires
 (S1.3), when its model is unloaded or evicted (S1.14), and from the least recently used session
 first when the total bytes of all sessions' KV caches exceed `GEMSTONE_MAX_SESSION_KV_MEMORY`
@@ -833,7 +834,7 @@ alone (stage A); drafting inside the batch is decided after measuring.
 
 - `Engine(assistant_model=, num_assistant_tokens=)`, named as in transformers' `generate`, loads an
   autoregressive drafter next to the target, in the
-  target's dtype and on its device. `num_assistant_tokens` (default 4) is the fixed length of a block.
+  target's dtype and on its device. With torchnative on the CPU in float32, the table of Gemma 4's drafter stays in its file in bfloat16, and only the rows a call reads are converted (`torchnative.compile.drafter.table_in_file`). `num_assistant_tokens` (default 4) is the fixed length of a block.
 - When the config of `assistant_model` names the architecture `DFlashDraftModel`, it is a block-diffusion drafter
   (DFlash, arXiv 2602.06036; first model `z-lab/Qwen3-4B-DFlash-b16`), read by our own module
   `api/src/main/models/qwen3_assistant/` for Qwen3 targets (`Qwen3AssistantModel`, `Qwen3AssistantConfig`; the
@@ -1089,7 +1090,11 @@ files that were complete stay for a later pull, and the one that was not starts 
 **Downloading a chat model (#328).** The button next to the title "Models" shows a field for a model name (a Hugging Face
 id or a catalogue name). Checking it shows the size of the download and the free space where the models are stored; only
 then a button downloads it. A model that does not fit gets a text with both numbers and no button, and one that is there is
-said to be. Progress and cancelling work as for the helper model. Below, each downloaded model has a button to
+said to be. Progress and cancelling work as for the helper model. Above, the models the
+app proposes (`registry.OFFERS`; `GET /api/offers`, `inapp.offers()`), today Gemma 4 E4B in Google's checkpoint for mobile
+devices: a button with the size of the download and the memory it needs, which only fills in and checks the name. Where the
+device that would run it has less memory there is a text instead. It is never the default, no first use downloads it, and it goes
+from the list when it is there. On phones its drafter is neither offered nor used (leader, 2026-12-27). Below, each downloaded model has a button to
 remove it, which asks first; a derived model is not listed there. An update of a downloaded model is not offered: remove
 it and download it again. Code: `ModelManagement.kt`, `DownloadPlan` in `ModelCatalog.kt`. Test: `ModelManagementTest`.
 
@@ -1244,7 +1249,8 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
 - **A conversation is a session (implemented).** `chat` goes on with the session (S1.3) of the message before it when the
   model and the first message of the history are the same. So the system prompt keeps its time, the KV cache and the
   tool results are used again (S1.4), a reply reads only what is new, and it runs on the compiled model (S1.11). Any
-  other message starts a new session and closes the last: the app holds one conversation's KV cache at a time.
+  other message starts a new session and closes the last: the app holds one conversation's KV cache at a time. The new
+  one takes the KV cache of the last over, if the model is the same, and reads only what follows their common beginning.
 - **Configuration (implemented; agent proposal, not confirmed).** #42 asks for options for model paths and
   resource limits. The app calls `inapp.configure(...)` once, before `models()` and `chat()`, with
   settings it owns instead of the server's environment variables:
@@ -1259,7 +1265,11 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
     before Python starts, to the number of cores faster than the slowest kind, four at most; a value already set wins.
   - `device` (`cpu` by default, or `cuda`, `cuda:<index>`, `mps`) and `quantization` (a weight format,
     S1.16, for every model, or `{Hugging Face id: format}` for the models that need one): the engine options
-    (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty, so every model loads as it is.
+    (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty.
+    Without a format from the app, a catalogue model on the CPU with torchnative takes its own `app_format`: `q8_0` for Qwen3-0.6B (leader,
+    2026-12-27). `{id: None}` keeps the weights as they are. Every other model, and the server, loads weights as they are.
+    On 42 questions (English, Korean, tool calls; greedy, no thinking) `q8_0` got the same 27 right as bfloat16, at about 27 tokens a
+    second against 10 to 15 (Mac, 4 threads); `q4_0` got 20 at about 30.
   - `speculation` (S1.18): the app passes `auto`. A model class's own options still win, as on the server.
 
   A malformed value raises `ValueError` naming the setting, and nothing changes. A later `configure`

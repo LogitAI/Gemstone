@@ -2,6 +2,7 @@ package gemstone.framework.network.http
 
 import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.ModelCatalog
+import gemstone.framework.network.ModelOffer
 import gemstone.framework.network.PullProgress
 import gemstone.framework.network.ServerAddress
 import gemstone.framework.network.appHttpClient
@@ -34,6 +35,16 @@ class ModelsApi(
         }
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    /** The models the server proposes for a download, via `GET /api/offers`; an older server has none. */
+    suspend fun offers(): Result<List<ModelOffer>> = request {
+        val response = httpClient.get(address().httpUrl("/api/offers")) { authorize(apiKey()) }
+        if (response.status == HttpStatusCode.NotFound) emptyList()
+        else {
+            check(response)
+            ModelOffer.parse(response.bodyAsText())
+        }
     }
 
     /** What [pull] would download, and the server's free space, via `GET /api/pull`; returns failure instead of throwing. */

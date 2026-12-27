@@ -94,6 +94,12 @@ def models():
     return listed
 
 
+@app.get("/api/offers")
+def offers():
+    """ The models the app proposes for a download, with what they need and whether this machine has it (SPEC S2.5). """
+    return registry_module.registry.offers()
+
+
 @app.post("/api/models/{model_id:path}/sessions/")  # `path`: a Hugging Face id contains a "/"
 @app.post("/api/sessions/")
 def create_session(model_id: str = "default"):

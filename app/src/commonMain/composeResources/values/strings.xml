@@ -13,6 +13,8 @@
 
     <!-- Assistant model of the selected model (faster replies) -->
     <string name="model_name_placeholder">Hugging Face model, e.g. Org/Model</string>
+    <string name="model_offer">%1$s: %2$s to download, needs %3$s of memory</string>
+    <string name="model_offer_no_memory">%1$s needs %2$s of memory, more than there is</string>
     <string name="model_check">Check the size</string>
     <string name="model_checking">Checking the size...</string>
     <string name="model_size">%1$s: %2$s to download, %3$s free</string>

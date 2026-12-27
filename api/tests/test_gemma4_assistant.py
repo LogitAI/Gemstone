@@ -217,6 +217,39 @@ def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter
         assert chosen.generation_config.num_assistant_tokens == expected
 
 
+def test_the_drafters_table_stays_in_its_file_where_the_torch_can_do_that(tiny, tmp_path, monkeypatch):
+    """ 268 of the E4B drafter's 314 MB in float32 are its table, which its file has in bfloat16. """
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    if TEST_DEVICE != "cpu":
+        pytest.skip("the table is left in its file on the CPU only")
+    folder = make_drafter(tmp_path, ordered=True)
+    weights = load_file(tmp_path / "model.safetensors")
+    save_file({k: v.to(torch.bfloat16) if v.is_floating_point() else v for k, v in weights.items()},
+              tmp_path / "model.safetensors", metadata={"format": "pt"})
+    config = json.loads((tmp_path / "config.json").read_text())
+    config["dtype"] = config["text_config"]["dtype"] = "bfloat16"
+    (tmp_path / "config.json").write_text(json.dumps(config))
+
+    load = lambda: engine_module._load_assistant_model(folder, None, tiny.model, tiny.tokenizer, dict(local_files_only=True))
+    real, seen = engine_module._table_in_file(), []
+    monkeypatch.setattr(engine_module, "_table_in_file", lambda: None)
+    whole = load()
+    assert whole.lm_head.weight.dtype == torch.float32
+    monkeypatch.setattr(engine_module, "_table_in_file", lambda: lambda model, dtype: seen.append((model.lm_head.weight.dtype, dtype)))
+    load()
+    assert seen == [(torch.bfloat16, torch.float32)]
+    if real is None:
+        return
+    monkeypatch.setattr(engine_module, "_table_in_file", lambda: real)
+    lean = load()
+    table = whole.lm_head.weight
+    assert not [p for p in lean.parameters() if p.shape == table.shape] and {p.dtype for p in lean.parameters()} == {torch.float32}
+    ids = torch.arange(VOCABULARY)
+    assert torch.equal(lean.lm_head.weight[ids], table[ids])
+
+
 @pytest.mark.parametrize("kind", REQUESTS)
 @pytest.mark.parametrize("session", [False, True])
 def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, kind, session):

@@ -7,6 +7,7 @@ second temp directory holding another model, so a listing that reads it is caugh
 """
 import os
 import shutil
+import sys
 import uuid
 from types import SimpleNamespace
 
@@ -178,3 +179,34 @@ def test_a_format_per_model_leaves_the_others_as_they_are(models_dir):
     finally:
         inapp.reset()
     assert {b["hf_id"]: b.get("quantization") for b in engine.built} == {QWEN: "q4_0", SMOL: None}
+
+
+@pytest.fixture
+def torchnative_quant(monkeypatch):
+    """ A torch with the q8_0 format, whatever torch runs the tests. """
+    monkeypatch.setitem(sys.modules, "torchnative", SimpleNamespace(quant=None))
+    monkeypatch.setitem(sys.modules, "torchnative.quant", SimpleNamespace(TorchnativeConfig=object))
+
+
+@pytest.mark.parametrize("options, format", [
+    ({}, "q8_0"),
+    ({"quantization": "q4_0"}, "q4_0"),
+    ({"quantization": {QWEN: None}}, None),
+    ({"quantization": {SMOL: "q4_0"}}, "q8_0"),
+    ({"device": "mps"}, None),
+])
+def test_a_catalogue_model_takes_its_app_format_unless_the_app_names_one(models_dir, torchnative_quant, options, format):
+    engine = RecordingEngine()
+    inapp.configure(str(models_dir), engine_class=engine, **options)
+    list(inapp.chat(QWEN, [], "Hello"))
+    assert [b.get("quantization") for b in engine.built] == [format]
+
+
+def test_another_model_or_another_torch_keeps_the_weights_as_they_are(models_dir, torchnative_quant, monkeypatch):
+    cached(SimpleNamespace(cache=models_dir / "hub"), SMOL, {"architectures": ["LlamaForCausalLM"], "model_type": "llama"})
+    engine = RecordingEngine()
+    inapp.configure(str(models_dir), engine_class=engine)
+    list(inapp.chat(SMOL, [], "Hello"))
+    monkeypatch.setitem(sys.modules, "torchnative.quant", None)  # upstream torch: the import fails
+    list(inapp.chat(QWEN, [], "Hello"))
+    assert [(b["hf_id"], b.get("quantization")) for b in engine.built] == [(SMOL, None), (QWEN, None)]

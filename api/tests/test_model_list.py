@@ -112,6 +112,34 @@ def test_registry_models_hides_other_repos_but_keeps_catalogue_and_aliases(hub):
     assert downloaded["mine:latest"] is None, "a derived model has no weights of its own"
 
 
+E4B = "google/gemma-4-E4B-it-qat-mobile-transformers"
+
+
+@pytest.mark.parametrize("memory, enough", [(7_442_744 * 1024, True), (6_000_000_000, False), (None, True)])
+def test_an_offer_has_its_size_and_whether_the_device_has_the_memory(hub, monkeypatch, memory, enough):
+    monkeypatch.setattr(registry_module, "device_memory", lambda: memory)
+    reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))
+    monkeypatch.setattr(registry_module, "registry", reg)
+    with TestClient(server.app) as c:
+        [offer] = c.get("/api/offers").json()
+        assert E4B not in c.get("/api/models").json()
+    assert offer["hf_id"] == E4B and offer["enough_memory"] is enough
+    assert offer["download_size"] == 3_557_294_507 and offer["memory"] > offer["download_size"]
+    assert not registry_module.in_catalogue(E4B), "a first use would download it"
+
+    cached(hub, E4B, CAUSAL[0])
+    assert reg.offers() == []
+
+
+@pytest.mark.parametrize("platform, drafts", [("darwin", True), ("android", False), ("ios", False)])
+def test_the_drafter_of_e4b_is_not_for_phones(hub, monkeypatch, platform, drafts):
+    monkeypatch.setattr(registry_module.sys, "platform", platform)
+    cached(hub, "google/gemma-4-E4B-it-assistant", CAUSAL[0])
+    reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))
+    assert bool(reg.assistants(E4B)) is drafts
+    assert bool(registry_module.assistant_options(E4B, reg.store, "auto")) is drafts
+
+
 def test_api_models_and_tags_hide_other_repos(hub, monkeypatch):
     cached(hub, "someone/lm", CAUSAL[0])
     cached(hub, "google/bert", NOT_CAUSAL[0])

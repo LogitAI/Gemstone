@@ -55,8 +55,8 @@ def test_a_chat_streams_the_websocket_frames_and_ends_with_eos(setup):
 
 
 def said(call):
-    """ What the engine was given: the system prompt and the session's KV cache. """
-    return call["messages"][0]["content"], call["session_kv"]
+    """ What the engine was given: the time, which is the last system message, and the session's KV cache. """
+    return [m["content"] for m in call["messages"] if m["role"] == "system"][-1], call["session_kv"]
 
 
 def test_a_conversation_keeps_its_time_and_its_kv_cache_from_one_message_to_the_next(setup):
@@ -81,9 +81,20 @@ def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(
     list(inapp.chat(QWEN, history, "Hello", registry=reg))
 
     (one, held), (two, other) = [said(call) for call in setup["engines"][QWEN].calls]
-    assert one != two and held is not other
+    assert one != two
+    assert held is other  # the system prompt and the tools are in it
     with pytest.raises(ValueError):
         Session.close(last)
+
+
+def test_conversations_begin_with_the_same_messages_up_to_the_time():
+    from api.src.main.models.config import ChatHistory
+
+    one, two = [ChatHistory(time_prefix=time).create_prompt("You are kind.", "Hi") for time in ("Monday. ", "Tuesday. ")]
+    assert [m["role"] for m in one] == ["system", "system", "user"]
+    assert one[0] == two[0] == {"role": "system", "content": "You are kind."}
+    assert [m["content"] for m in (one[1], two[1])] == ["Monday. ", "Tuesday. "]
+    assert [m["role"] for m in ChatHistory(time_prefix="Now. ").create_prompt("", "Hi")] == ["system", "user"]
 
 
 def test_a_stream_closed_early_releases_the_lease(setup):
