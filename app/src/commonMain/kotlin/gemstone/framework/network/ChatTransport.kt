@@ -95,6 +95,9 @@ interface InAppEngine {
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
 
+    /** Loads [modelId] ahead of its first message (`inapp.prepare`). Uses no network. */
+    suspend fun prepare(modelId: String): Result<Unit> = Result.success(Unit)
+
     /** The models the app proposes for a download (`inapp.offers`). Uses no network. */
     suspend fun offers(): List<ModelOffer> = emptyList()
 
@@ -128,6 +131,9 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
 
     /** The models stored on the device. */
     suspend fun models(): List<ModelInfo> = engine.models()
+
+    /** Loads [modelId] ahead of its first message. */
+    suspend fun prepare(modelId: String): Result<Unit> = engine.prepare(modelId)
 
     /** The models the app proposes for a download. */
     suspend fun offers(): List<ModelOffer> = engine.offers()

@@ -1,7 +1,7 @@
 """Gemstone's on-device Python (#42, SPEC S3.1).
 
 The engine is `gemstone_engine`: the app's copy of `api/src/main` without the server-only files
-(`app/src/androidMain/python-engine-excludes.txt`). `configure`, `models`, `offers`, `pull`, `pull_plan`, `pull_steps`, `delete` and `chat` are its `inapp` entry
+(`app/src/androidMain/python-engine-excludes.txt`). `configure`, `models`, `prepare`, `offers`, `pull`, `pull_plan`, `pull_steps`, `delete` and `chat` are its `inapp` entry
 point. `load_check` and `model_check` are the step 1 and step 3 device checks.
 """
 
@@ -18,6 +18,13 @@ def models():
     from gemstone_engine import inapp
 
     return inapp.models()
+
+
+def prepare(model_id):
+    """Load `model_id` ahead of its first message (`gemstone_engine.inapp.prepare`)."""
+    from gemstone_engine import inapp
+
+    inapp.prepare(model_id)
 
 
 def offers():

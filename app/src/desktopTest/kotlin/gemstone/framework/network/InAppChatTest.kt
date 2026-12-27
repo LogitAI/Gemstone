@@ -4,8 +4,10 @@ import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatMessage
 import gemstone.framework.ui.viewmodel.ChatViewModel
 import gemstone.framework.ui.viewmodel.webSocketClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,12 +21,21 @@ import kotlin.test.fail
  * to observe them. The engine here is a fake; the real one runs Gemstone's Python engine in the app.
  */
 class InAppChatTest {
-    private class FakeEngine : InAppEngine {
+    private class FakeEngine(val started: CompletableDeferred<Unit> = CompletableDeferred(Unit)) : InAppEngine {
         val prompts = mutableListOf<String>()
         val models = mutableListOf<String>()
 
-        override suspend fun models(): List<ModelInfo> =
-            listOf(ModelInfo(id = "on-device/tiny", name = "Tiny (on device)", description = "a model stored on the device"))
+        val prepared = CopyOnWriteArrayList<String>()
+
+        override suspend fun prepare(modelId: String): Result<Unit> {
+            prepared += modelId
+            return Result.success(Unit)
+        }
+
+        override suspend fun models(): List<ModelInfo> {
+            started.await()
+            return listOf(ModelInfo(id = "on-device/tiny", name = "Tiny (on device)", description = "a model stored on the device"))
+        }
 
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = flow {
             models += modelId
@@ -88,6 +99,35 @@ class InAppChatTest {
         assertEquals(listOf("Hi"), engine.prompts)
         assertEquals(listOf("on-device/tiny"), engine.models)
         assertEquals(before, NetworkActivity.requests, "the in-app transport opened a connection")
+    }
+
+    @Test
+    fun theDefaultModelIsLoadedOnceBeforeAnyMessage() {
+        val engine = FakeEngine()
+        ChatTransports.active = InAppChatTransport(engine)
+        AIModelViewModel.refreshAIModels()
+        waitFor("the model to be loaded") { engine.prepared.isNotEmpty() }
+        AIModelViewModel.refreshAIModels()
+        AIModelViewModel.selectAIModel(AIModelViewModel.availableAIModels.single())  // the same one
+        Thread.sleep(200)
+        assertEquals(listOf("on-device/tiny"), engine.prepared.toList())
+        assertEquals(emptyList(), engine.prompts)
+    }
+
+    @Test
+    fun aMessageSentBeforeTheEngineIsUpWaitsForItsModels() {
+        val engine = FakeEngine(CompletableDeferred())
+        ChatTransports.active = InAppChatTransport(engine)
+        AIModelViewModel.availableAIModels = emptyList()
+        AIModelViewModel.defaultAIModel = "default"
+        ChatViewModel.setMessageInput("Hi")
+        ChatViewModel.sendMessage()
+        Thread.sleep(200)
+        assertEquals(emptyList(), engine.prompts)
+        assertEquals(null, ChatViewModel.uiState.value.error)
+        engine.started.complete(Unit)
+        waitFor("the reply") { ChatViewModel.uiState.value.messages.lastOrNull()?.assistant == "Hello offline" }
+        assertEquals(listOf("on-device/tiny"), engine.models)
     }
 
     @Test
