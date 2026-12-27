@@ -68,10 +68,11 @@ class AssistantEntry:
     hf_id: str
     kind: str  # "autoregressive" or "diffusion"
     download_size: int  # bytes of the files a pull fetches (weights, tokenizer, config), shown before a download
+    phones: bool = True  # whether it is offered and used on a phone too
 
 
 GEMMA4_E2B_ASSISTANT = AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228)
-GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092)
+GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092, phones=False)
 
 # The assistant models of a target, the preferred one first. They are used only when they are in the local
 # store: nothing downloads them but a pull by their own name.
@@ -85,6 +86,25 @@ ASSISTANTS: Dict[str, Tuple[AssistantEntry, ...]] = {
     "google/gemma-4-E2B-it-qat-mobile-transformers": (GEMMA4_E2B_ASSISTANT,),
     "google/gemma-4-E4B-it-qat-mobile-transformers": (GEMMA4_E4B_ASSISTANT,),
 }
+
+
+
+@dataclass(frozen=True)
+class Offer:
+    """ A model the app proposes for a download (SPEC S2.5). Nothing downloads it but the user's own request. """
+    hf_id: str
+    model_name: str
+    model_description: str
+    download_size: int  # bytes of the files a pull fetches
+    memory: int  # the least memory, in bytes, of a device it is offered to
+
+
+OFFERS: Tuple[Offer, ...] = (
+    # On a Galaxy Z Flip4 (7.6 GB as Android reports it, sold as 8 GB) it takes at most 3.2 GB: 0.8 GB of its own and
+    # 2.4 GB of pages of its file. No smaller phone was measured: the least memory is an agent proposal.
+    Offer("google/gemma-4-E4B-it-qat-mobile-transformers", "Gemma 4 E4B", "Google's checkpoint for mobile devices",
+          3_557_294_507, 7_000_000_000),
+)
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
 DEFAULT_MAX_LOADED = 3  # resident models, as Ollama's OLLAMA_MAX_LOADED_MODELS (3 per GPU)
@@ -702,11 +722,29 @@ class AliasStore:
             raise
 
 
+def device_memory() -> Optional[int]:
+    """ The bytes of memory this machine has, or None where it does not say. """
+    try:
+        import psutil
+        return int(psutil.virtual_memory().total)
+    except Exception:
+        try:
+            return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (AttributeError, OSError, ValueError):
+            return None
+
+
+def assistants_of(hf_id: str) -> Tuple[AssistantEntry, ...]:
+    """ The `ASSISTANTS` of a target that this device takes. """
+    phone = sys.platform in ("android", "ios")
+    return tuple(a for a in ASSISTANTS.get(hf_id, ()) if a.phones or not phone)
+
+
 def assistant_for(hf_id: str, store, speculation: str) -> Optional[AssistantEntry]:
     """ The assistant model `hf_id` is loaded with: the first of its `ASSISTANTS` in the store, if drafting is not off. """
     if speculation == "off":
         return None
-    return next((a for a in ASSISTANTS.get(hf_id, ()) if store.get(a.hf_id) is not None), None)
+    return next((a for a in assistants_of(hf_id) if store.get(a.hf_id) is not None), None)
 
 
 def assistant_options(hf_id: str, store, speculation: str) -> dict:
@@ -714,8 +752,8 @@ def assistant_options(hf_id: str, store, speculation: str) -> dict:
     assistant = assistant_for(hf_id, store, speculation)
     if assistant is not None:
         return dict(assistant_model=assistant.hf_id, speculation=speculation)
-    if speculation != "off" and hf_id in ASSISTANTS:
-        first = ASSISTANTS[hf_id][0]
+    if speculation != "off" and assistants_of(hf_id):
+        first = assistants_of(hf_id)[0]
         print(f"INFO:     Model {hf_id} runs without speculative decoding: pull {first.hf_id} "
               f"({first.download_size / 1e9:.1f} GB) to use it")
     return {}
@@ -882,7 +920,17 @@ class Registry:
     def assistants(self, hf_id: str) -> List[dict]:
         """ The models that can draft for `hf_id`: `hf_id`, `kind`, `download_size` (bytes) and whether each is `downloaded`. """
         return [dict(hf_id=a.hf_id, kind=a.kind, download_size=a.download_size,
-                     downloaded=self.store.get(a.hf_id) is not None) for a in ASSISTANTS.get(hf_id, ())]
+                     downloaded=self.store.get(a.hf_id) is not None) for a in assistants_of(hf_id)]
+
+    def offers(self) -> List[dict]:
+        """
+        The `OFFERS` that are not in the store: `hf_id`, `model_name`, `model_description`, `download_size`, `memory`,
+        and `enough_memory`, whether this device has that much. Uses no network.
+        """
+        there = device_memory()
+        return [dict(hf_id=o.hf_id, model_name=o.model_name, model_description=o.model_description,
+                     download_size=o.download_size, memory=o.memory, enough_memory=there is None or there >= o.memory)
+                for o in OFFERS if self.store.get(o.hf_id) is None]
 
     def resolve(self, name: str) -> str:
         """ A request's model name to a Hugging Face id, derived models included; LookupError if unknown. """

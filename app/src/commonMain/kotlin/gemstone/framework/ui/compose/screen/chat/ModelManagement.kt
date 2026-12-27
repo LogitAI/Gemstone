@@ -25,6 +25,7 @@ import gemstone.app.generated.resources.*
 import gemstone.app.generated.resources.Res
 import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.ModelCheck
+import gemstone.framework.network.ModelOffer
 import gemstone.framework.network.formatSize
 import gemstone.framework.ui.compose.theme.*
 import gemstone.framework.ui.viewmodel.AIModelViewModel
@@ -55,6 +56,9 @@ internal fun ModelManagement() {
             is ModelCheck.Failed -> BodyText(check.message)
             is ModelCheck.Ready -> PlanRow(check.plan)
         }
+        for (offer in AIModelViewModel.modelOffers.filter { offer -> AIModelViewModel.modelDownloads.none { it.id == offer.id } }) {
+            OfferRow(offer)
+        }
         for (download in AIModelViewModel.modelDownloads) {
             val percent = (download.fraction * 100).toInt()
             DownloadProgress(
@@ -75,6 +79,15 @@ internal fun ModelManagement() {
             }
         }
     }
+}
+
+
+/** A model the app proposes: a button that checks it, or why this device should not have it. */
+@Composable
+private fun OfferRow(offer: ModelOffer) {
+    val text = stringResource(Res.string.model_offer, offer.name, formatSize(offer.downloadSize), formatSize(offer.memory))
+    if (offer.enoughMemory) ActionButton(text) { AIModelViewModel.chooseOffer(offer) }
+    else BodyText(stringResource(Res.string.model_offer_no_memory, offer.name, formatSize(offer.memory)))
 }
 
 

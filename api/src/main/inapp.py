@@ -133,6 +133,11 @@ def models(registry=None) -> List[dict]:
     return listed
 
 
+def offers(registry=None) -> List[dict]:
+    """ The models the app proposes for a download, as `GET /api/offers` gives them (SPEC S2.5). """
+    return _registry(registry).offers()
+
+
 def pull(model_id: str, registry=None) -> str:
     """
     Download `model_id` (a Hugging Face id or a catalogue name) into the registry's store, the
@@ -184,6 +189,10 @@ def _session_for(hf_id: str, history: List[dict], message: str):
         goes_on = bool(history) and _talk.get("model") == hf_id and _talk.get("opening") == opening
         last = _talk.get("id")
         session = Session(hf_id, last if goes_on else None)
+        if last is not None and not goes_on and _talk.get("model") == hf_id:
+            # What every conversation begins with, the system prompt and the tools, need not be read again.
+            before = Session(hf_id, last)
+            session.kv_cache, before.kv_cache = before.kv_cache, session.kv_cache
         _talk.update(id=session.session_id, model=hf_id, opening=opening)
     if last is not None and last != session.session_id:
         try:

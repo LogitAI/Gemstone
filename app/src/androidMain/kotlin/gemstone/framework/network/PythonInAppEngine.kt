@@ -75,6 +75,11 @@ class PythonInAppEngine(
         parseModels(python.eval("json.dumps(gemstone_ondevice.models())"))
     }
 
+    override suspend fun offers(): List<ModelOffer> = withContext(Dispatchers.IO) {
+        ensureConfigured()
+        ModelOffer.parse(python.eval("json.dumps(gemstone_ondevice.offers())"))
+    }
+
     /** `gemstone_ondevice.pull_plan`; a Python exception becomes the failure. */
     override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = withContext(Dispatchers.IO) {
         runCatching {
