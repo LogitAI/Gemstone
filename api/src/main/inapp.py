@@ -158,8 +158,13 @@ def prepare(model_id: str, registry=None) -> bool:
 
 
 def release_memory(registry=None) -> bool:
-    """ Unload the models unless one is answering: the device runs short of memory, or the app is not in use. """
-    return _registry(registry).unload_idle()
+    """
+    Unload the models unless one is answering: the device runs short of memory, or the app is not in use. One that
+    answers lets go of the prompts it kept (S1.12).
+    """
+    reg = _registry(registry)
+    reg.forget_prompts()
+    return reg.unload_idle()
 
 
 def offers(registry=None) -> List[dict]:

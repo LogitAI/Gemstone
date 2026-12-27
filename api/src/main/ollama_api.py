@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import registry as registry_module
+from . import security
 from .version import VERSION
 from .leases import LeasedStreamingResponse, acquire, once
 from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, PromptTooLong, UnsupportedModel, alias_key, format_parameters,
@@ -308,7 +309,7 @@ def _drop_oldest(engine, messages: list, tools, template_kwargs=None) -> list:
     return kept
 
 
-def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release, truncate=False) -> Iterator[tuple]:
+def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release, truncate=False, owner=None) -> Iterator[tuple]:
     """
     Run one generation on the leased engine. Yields ("content" | "thinking" | "tool_call", value)
     events, then ("done", stats). Releases the lease when it ends or is closed.
@@ -325,7 +326,7 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
             messages = _drop_oldest(engine, messages, tools, template.get("chat_template_kwargs"))
         settled = {}  # the engine puts the limit in force here, the room of the context included
         prompt_eval_count = _prompt_tokens_sync(engine, messages, tools, template.get("chat_template_kwargs"))
-        chunks = engine(messages, tools=tools or None, cancel=cancel, settled=settled, **template, **kwargs)
+        chunks = engine(messages, tools=tools or None, cancel=cancel, settled=settled, prefix_owner=owner, **template, **kwargs)
         for chunk in chunks:
             if first_token is None:
                 first_token = time.perf_counter()
@@ -394,7 +395,7 @@ async def _stream(items: Iterator[dict], close):
             await run_in_threadpool(close)
 
 
-async def _run(body: dict, messages: list, tools, render, finish):
+async def _run(request: Request, body: dict, messages: list, tools, render, finish):
     """ Shared by /api/chat and /api/generate. `render` maps an event to a stream line. """
     started = time.perf_counter()
     name = _model_of(body)
@@ -425,7 +426,7 @@ async def _run(body: dict, messages: list, tools, render, finish):
     cancel = threading.Event()
     release = once(lambda: reg.release(lease))
     events = _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release,
-                       truncate=body.get("truncate") is True)
+                       truncate=body.get("truncate") is True, owner=security.owner_of(request.headers))
 
     if body.get("stream", True) is False:
         try:
@@ -550,7 +551,7 @@ async def chat(request: Request):
     tools = body.get("tools") or None
     if tools is not None and not isinstance(tools, list):
         raise _BadRequest("tools must be a list")
-    return await _run(body, messages, tools, _chat_render, _chat_finish)
+    return await _run(request, body, messages, tools, _chat_render, _chat_finish)
 
 
 @router.post("/api/generate")
@@ -567,7 +568,7 @@ async def generate(request: Request):
         if body.get("system"):
             messages.append({"role": "system", "content": body["system"]})
         messages.append({"role": "user", "content": prompt})
-    return await _run(body, messages, None, _generate_render, _generate_finish)
+    return await _run(request, body, messages, None, _generate_render, _generate_finish)
 
 
 def _tag(name: str, info, modified_at: Optional[str] = None, parent: str = "") -> dict:

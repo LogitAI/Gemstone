@@ -340,7 +340,7 @@ Implemented (#84), `api/src/main/engine.py`:
   November weight format; `test_quantization.py`, including q8_0 under continuous batching, passes on
   torchnative 0.1.0b10 and 0.1.0b11 (runs 44828289290, 44877496387).
 - Calling it with chat messages streams the reply as text chunks. Temperature 0 is greedy and
-  equals `transformers` `generate`; `seed` makes sampling reproducible. Both paths sample with
+  equals `transformers` `generate` (for a prompt read in parts, S1.12: over the same parts); `seed` makes sampling reproducible. Both paths sample with
   the per-request sampler of S1.12 (on the exclusive path `generate` runs greedily and the sampler
   is its logits processor), so a seed gives the same tokens batched or exclusive, and no path seeds
   or draws from torch's process-wide RNG, which concurrent requests on other engines would share
@@ -488,7 +488,36 @@ Implemented (#63), `api/src/main/engine.py`:
 - No CUDA graphs, CUDA streams, async batching or `torch.compile` are used (all turned off in the
   `ContinuousBatchingConfig`), so the same code is meant to run on torchnative.
 
-Tests: `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
+**What an earlier request already read (#358).** A harness sends its whole sequence again with every
+request. An answer never depends on earlier requests; the time it takes may.
+
+- On the exclusive path a prompt of more than 512 tokens is read in parts of 512, whether or not
+  an earlier one is there, and the KV cache stays in the engine afterwards (`api/src/main/prefix_cache.py`).
+  The next request whose tokens begin the same goes on from the end of the last part that is equal.
+  Every part is computed with the same tokens together as from an empty cache, so the answer is the
+  same bit for bit. The tokens of an answer were computed one by one, so they are read again.
+- Only tokens are compared: serving does not know which harness sent them. Clients need no setting.
+- **Only between requests with the same API key** (its SHA-256 is compared, the key is not kept).
+  Otherwise a client could tell from the time what another one had sent. Requests without a key
+  share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
+- The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
+  which nothing may be kept is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
+  PyTorch, or a model that is not compiled yet).
+- An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
+  them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
+  nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
+- On a phone: one cache, at most 256 MB, none while less than 1 GB is available (this number: agent proposal,
+  not confirmed), and all are dropped when the system reports low memory, also while a model answers.
+- A client that leaves while its prompt is read stops it at the end of the part.
+- Not covered: a request the batch serves (the prompt and its token limit fit the paged cache of 8192
+  tokens), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
+- Reading in parts can change the last bits, and so an answer, against versions before this one.
+  Measured on a Mac mini (M1, 4 threads, torchnative after 0.1.0b12, Qwen3-0.6B in `q8_0`, compiled): 24 tokens'
+  logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
+  longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
+  talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
+
+Tests: `api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run
@@ -527,9 +556,9 @@ Unverified:
   (run 48651201501, `pytest-macos-315t`: 558 passed).
 - torchnative: `test_batching.py` passes on torchnative 0.1.0b10, 0.1.0b11 and 0.1.0b12 (runs 44828289290,
   44877496387, 48662241626); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
-- Prefix sharing in continuous batching (`allow_block_sharing`) stays off, so that stateless
-  server requests (OpenAI S1.10, Ollama S1.15) never depend on earlier requests and keep the
-  reproducibility guarantees of S1.11 and S1.12. The chat app's stateful WebSocket sessions reuse
+- Prefix sharing in continuous batching (`allow_block_sharing`) stays off: its blocks may come from
+  another grouping of tokens, so an answer could depend on earlier requests. What the exclusive path
+  reuses instead is described above. The chat app's stateful WebSocket sessions reuse
   their own prefix KV through a per-session `DynamicCache` on the exclusive `generate` path instead
   (S1.4, #211; [`serving/prefix-reuse.md`](serving/prefix-reuse.md)).
 
