@@ -371,7 +371,7 @@ Implemented (#84), `api/src/main/engine.py`:
   cache) differs once from what the same seed gave on `develop` before #182. Seeded batched replies are unchanged.
 - On torchnative and the CPU a Gemma 4 QAT checkpoint, whose weights stay packed, computes in float32 unless `dtype` says
   otherwise. In the bfloat16 its config names, torchnative (0.1.0b12) does not compile it.
-- Concurrent callers are batched (S1.12). A request the batch cannot serve takes the exclusive
+- Concurrent callers are batched, one caller alone is not (S1.12). A request the batch cannot serve takes the exclusive
   path, where one `generate` runs at a time and concurrent callers wait and get the same output as
   sequential calls (#36). The exclusive path is used when batching is off (`batching=False`) or
   unavailable (`Engine.batching_unavailable` gives the reason: the model has no
@@ -452,9 +452,28 @@ must be torchnative operators. See [`serving/engine.md`](serving/engine.md).
 
 Concurrent requests to a loaded model are scheduled into one running batch. A request joins and
 leaves the batch between decode steps, and its tokens stream back on its own connection. Part of
-S1.11. Batching does not change results: greedy output equals sequential generation, and sampled
-output with the same seed is identical whether or not the request was batched, because the
-OpenAI- and Ollama-compatible APIs (S1.10, S1.15) accept a per-request `seed`.
+S1.11. The rules are the same in and outside the batch: a request's sampling
+depends on its own `seed` only, because the OpenAI- and Ollama-compatible APIs (S1.10, S1.15) accept one.
+
+**Alone first (#358).** A request that finds the model free runs alone on the exclusive path, because one user's
+speed counts most. When a second one comes that the batch can serve, both go on in the batch.
+
+- The second one waits for the end of the token, or of the 512 tokens of a prompt, that are being computed, and not for the
+  first one's reply. Of two that come together one runs alone, and hands over at once.
+- What was sent never changes: the batch goes on after the first one's tokens. It reads the prompt and those
+  tokens again, so the first one pauses for that long.
+- The batch reads one prompt after the other. When a request moves in, the shorter of the two is read first: a short
+  question does not wait until the long prompt before it was read again. The long one waits for the short one then.
+- **A greedy or seeded answer may differ when somebody else asks at the same time.** Both ways compute the same numbers
+  with other roundings. In float32 the tests get equal answers; with `q8_0` the texts of Qwen3-0.6B differed. An
+  answer still never depends on earlier requests.
+- A request that joins a running batch stays in it, also when it is the last one.
+- `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).
+- Measured once each (Mac mini M1, 4 threads, torchnative 0.1.0b13 candidate, Qwen3-0.6B `q8_0`, compiled), alone first
+  against always in the batch. One request with a short prompt: 37 against 26 tokens/s. A second one in the middle of
+  the answer: its first token after 0.35 s against 0.11 s, and the first one paused for 0.3 s. A short second one while a
+  prompt of about 2,500 tokens is read: its first token after 1.2 s against 6.6 s, and that of the long one after 10.4 s
+  against 7.6 s. A second one that is longer than the first still waits until the first was read again.
 
 Implemented (#63), `api/src/main/engine.py`:
 
@@ -493,7 +512,7 @@ Implemented (#63), `api/src/main/engine.py`:
   Tests: `api/tests/test_sampler_rng.py`.
 - Each batched request gets a request id unique across engines (the sampler state is keyed by
   it), drawn under a lock so concurrent requests never share one without the GIL either (#180).
-- Requests the batch does not serve take the exclusive path (S1.11).
+- Requests the batch does not serve take the exclusive path to their end (S1.11).
 - A request must fit the cache on its own (prompt + new tokens <= `kv_cache_tokens`). transformers
   cannot serve a lone request that outgrows the cache: when the cache is full and nothing else can
   be evicted, `ContinuousBatchingManager` raises "No requests can be scheduled and no requests can
@@ -519,7 +538,7 @@ request. An answer never depends on earlier requests; the time it takes may.
   Otherwise a client could tell from the time what another one had sent. Requests without a key
   share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
 - The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
-  which nothing may be kept is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
+  which nothing may be kept, and that cannot move to the batch, is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
   PyTorch, or a model that is not compiled yet).
 - An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
   them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
@@ -527,15 +546,15 @@ request. An answer never depends on earlier requests; the time it takes may.
 - On a phone: one cache, at most 256 MB, none while less than 1 GB is available (this number: agent proposal,
   not confirmed), and all are dropped when the system reports low memory, also while a model answers.
 - A client that leaves while its prompt is read stops it at the end of the part.
-- Not covered: a request the batch serves (the prompt and its token limit fit the paged cache of 8192
-  tokens), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
+- Not covered: a request that goes to the batch because another one is there, a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
 - Reading in parts can change the last bits, and so an answer, against versions before this one.
   Measured on a Mac mini (M1, 4 threads, torchnative after 0.1.0b12, Qwen3-0.6B in `q8_0`, compiled): 24 tokens'
   logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
   longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
   talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
 
-Tests: `api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
+Tests: `api/tests/test_alone_first.py` (a second request during the prompt, in the middle of the answer and at the same time);
+`api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run
@@ -1073,11 +1092,11 @@ and the built-in harness is not involved.
 Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
-behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `q8_0`
+behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `bfloat16`
 (Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
 requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
 JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
-later ones 24 to 71 s: the 2 GB of kept prompts hold 8,700 of the 12,160 tokens.
+later ones 24 to 71 s.
 
 Tests: `api/tests/test_messages_api.py` (a scripted engine).
 

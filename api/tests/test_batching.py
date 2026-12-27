@@ -152,6 +152,7 @@ def test_same_seed_sample_is_identical_batched_or_alone(engine):
 def test_same_seed_sample_is_identical_batched_or_exclusive(engine, monkeypatch):
     # FT7 (#182): both paths draw with the per-request sampler, so a seed gives the same tokens
     # whichever path the request takes.
+    monkeypatch.setattr(engine, "alone_first", False)
     batched = generate(engine, PROMPTS[0], seed=7, **SAMPLED)
     monkeypatch.setattr(engine, "_batcher", None)  # the same request on the exclusive path
     exclusive = generate(engine, PROMPTS[0], seed=7, **SAMPLED)
@@ -232,6 +233,7 @@ def test_batched_decode_runs_on_plain_sdpa(engine, monkeypatch):
         return original(q, k, v, *args, **kwargs)
 
     monkeypatch.setattr(F, "scaled_dot_product_attention", counting)
+    monkeypatch.setattr(engine, "alone_first", False)
     run_concurrently(engine, [(PROMPTS[0], {}), (PROMPTS[1], {})])
 
     assert calls, "the batched decode never called F.scaled_dot_product_attention"
