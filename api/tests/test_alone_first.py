@@ -52,8 +52,8 @@ def batched(engine, text, monkeypatch, **more):
 
 def meets(engine, text, other, when, **request):
     """
-    The chunks of a request and the text of one that comes at the `when`-th call of the model. The first goes on
-    in the batch only once the second is there too, which never happens if that waits for the whole reply.
+    The chunks of a request and the text of one that comes at the `when`-th call of the model. Whichever enters the
+    batch first waits there for the other, which never comes if it waits for the whole reply.
     """
     calls, second, both, errors = [], [], threading.Event(), []
     add = engine._batcher.manager.add_request
@@ -159,6 +159,29 @@ def test_only_one_of_two_that_come_together_runs_alone():
         assert late is None
     with gate.at_once() as again:
         assert again is not None
+
+
+@pytest.mark.parametrize("length, order", [(9, ["second", "first"]), (300, ["first", "second"])], ids=["shorter", "longer"])
+def test_the_shorter_prompt_is_read_first(small, length, order, monkeypatch):
+    """ The one that moves in is read again; a short question does not wait for that. """
+    joined, add = [], small._batcher.manager.add_request
+    monkeypatch.setattr(small._batcher.manager, "add_request", lambda **r: joined.append(r["max_new_tokens"]) or add(**r))
+    second = threading.Thread(target=lambda: list(ask(small, words(small, length, 2), temperature=0.0, max_new_tokens=6)))
+    calls = []
+
+    def call(*_):
+        calls.append(1)
+        if len(calls) == 2:
+            second.start()
+            while not small._gate._shared_waiting:
+                threading.Event().wait(0.002)
+
+    hook = small.model.register_forward_hook(call)
+    list(ask(small, words(small, 100, 1), temperature=0.0))
+    second.join(60)
+    hook.remove()
+    assert ["second" if most == 6 else "first" for most in joined] == order
+    assert small._batcher.moving is None
 
 
 def test_a_client_that_leaves_frees_the_model(small):

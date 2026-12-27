@@ -665,9 +665,10 @@ class Engine:
             if failure:
                 raise failure[0]
             if given_up.is_set():
+                batcher.moving = turn = _Turn(len(input_ids) + len(accepted))
                 share(batcher.start, batcher.stop)
                 yield from batcher.run(
-                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
+                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted, turn)
 
 
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
@@ -1117,6 +1118,39 @@ class _BatchingUnavailable(Exception):
     pass
 
 
+class _Turn:
+    """
+    Who goes first when a request moves into the batch because another one came. The batch reads its prompts in the
+    order they come, and the one that moves in must be read again: so a shorter one goes before it, a longer one after.
+    """
+
+    most = 0.5  # seconds to wait for the other one, whose thread may be slow
+
+    def __init__(self, length: int):
+        self.length = length
+        self._other, self._in = threading.Event(), threading.Event()
+
+    @contextmanager
+    def other(self, length: int):
+        """ Around the other request's entry. """
+        if length > self.length:
+            self._other.set()
+            self._in.wait(self.most)
+        try:
+            yield
+        finally:
+            self._other.set()
+
+    @contextmanager
+    def moving(self):
+        """ Around the entry of the one that moves in. """
+        self._other.wait(self.most)
+        try:
+            yield
+        finally:
+            self._in.set()
+
+
 class _Batcher:
     """
     One `ContinuousBatchingManager` per engine.
@@ -1190,6 +1224,7 @@ class _Batcher:
         self._queues: Dict[str, queue.Queue] = {}
         self._queues_lock = threading.Lock()
         self._dispatcher: Optional[threading.Thread] = None
+        self.moving: Optional[_Turn] = None  # a request moves in, and the next one that comes sorts itself in
 
     def fits(self, total_tokens: int) -> bool:
         """ Whether one request of this many tokens fits in the paged KV cache by itself. """
@@ -1245,10 +1280,10 @@ class _Batcher:
         with self._gate.shared(self.start, self.stop, self.queue_timeout):
             yield from self.run(input_ids, max_new_tokens, params, cancel, _ReplyText(self.tokenizer))
 
-    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=()) -> Generator[str, None, None]:
+    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=(), turn=None) -> Generator[str, None, None]:
         """
         One request of a sharer of the gate. `before`: the tokens of the reply that `input_ids` ends with,
-        generated elsewhere; `reply` knows how much of their text was given out.
+        generated elsewhere; `reply` knows how much of their text was given out. `turn`: it moves in with this.
         """
         request_id = _next_request_id()
         with self._queues_lock:
@@ -1257,14 +1292,20 @@ class _Batcher:
         if before and params["seed"] >= 0:
             _SAMPLER_STATE.skip(request_id, params["seed"], len(before))
         try:
-            added = self.manager.add_request(
-                input_ids=list(input_ids),
-                request_id=request_id,
-                max_new_tokens=max_new_tokens,
-                streaming=True,
-                eos_token_id=self._eos,
-                **params,
-            )
+            if turn is not None:
+                entry = turn.moving()
+            else:
+                turn, self.moving = self.moving, None
+                entry = turn.other(len(input_ids)) if turn is not None else nullcontext()
+            with entry:
+                added = self.manager.add_request(
+                    input_ids=list(input_ids),
+                    request_id=request_id,
+                    max_new_tokens=max_new_tokens,
+                    streaming=True,
+                    eos_token_id=self._eos,
+                    **params,
+                )
             if added is None:
                 raise RuntimeError("The continuous-batching loop did not accept the request.")
 
