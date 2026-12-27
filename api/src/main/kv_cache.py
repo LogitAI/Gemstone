@@ -64,18 +64,20 @@ def _copy_into(cache, start, length: int, dtype=None):
         if dtype is not None and type(of) is _half_layer():
             keys, values = keys.to(dtype), values.to(dtype)
         held = keys.shape[-2]
-        if held == length:
+        if held == length and type(to) is not _half_layer():
             to.update(keys, values)
             continue
-        # A sliding-window layer that kept its last tokens only. They go where they belong; the mask
-        # hides what is missing before them.
+        # A layer in float16, whose `update` would give all of its room back in float32. Or a sliding-window
+        # layer that kept its last tokens only: they go where they belong, and the mask hides what is
+        # missing before them.
         to.lazy_initialization(keys, values)
         for whole, last in ((to.keys, keys), (to.values, values)):
             if whole.dtype != last.dtype:  # a layer in float16: its largest number, not an infinity
                 last = last.clamp(torch.finfo(whole.dtype).min, torch.finfo(whole.dtype).max).to(whole.dtype)
             whole.index_copy_(2, torch.arange(length - held, length, device=whole.device), last)
         to.cumulative_length.fill_(length)
-        to.lost, to.window = length - held, of.sliding_window
+        if held < length:
+            to.lost, to.window = length - held, of.sliding_window
     return cache
 
 
