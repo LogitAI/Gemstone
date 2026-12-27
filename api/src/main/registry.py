@@ -43,11 +43,12 @@ class CatalogueEntry:
     model_name: str
     model_description: str
     module: str  # api/src/main/models/<module>, whose `Model` is the model class
+    app_format: Optional[str] = None  # the weight format in the app, where torchnative runs it on the CPU (SPEC S3.1)
 
 
 # Gemstone's own models (S1.7), listed by GET /api/models and /v1/models.
 CATALOGUE = dict(
-    qwen3=CatalogueEntry("Qwen/Qwen3-0.6B", "Qwen 3", "Qwen 3 0.6B", "qwen3"),
+    qwen3=CatalogueEntry("Qwen/Qwen3-0.6B", "Qwen 3", "Qwen 3 0.6B", "qwen3", app_format="q8_0"),
 )
 CATALOGUE["default"] = CATALOGUE["qwen3"]
 
