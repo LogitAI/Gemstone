@@ -1,6 +1,5 @@
-from datetime import datetime, date, timezone
+from datetime import datetime
 from typing import Iterable
-import time
 
 
 def clean_text(problematic_text: str) -> str:
@@ -15,11 +14,12 @@ def clean_text(problematic_text: str) -> str:
         return problematic_text
 
 
-def time_prefix() -> str:
-    return (
-        f"The user's local time is {datetime.now()} {date.today().strftime('%a').upper()} ({time.tzname[0]}). "
-        f"For reference, the corresponding UTC time is {datetime.now(timezone.utc)}. "
-    )
+def time_prefix(now: datetime | None = None) -> str:
+    """ The user's time, to the minute, with its distance from UTC. Every conversation reads it, so it is short. """
+    now = (now or datetime.now()).astimezone()
+    offset = now.strftime("%z")
+    day = now.strftime("%a").upper()
+    return f"The user's local time is {now:%Y-%m-%d %H:%M} {day} ({now.tzname()}, UTC{offset[:3]}:{offset[3:5]}). "
 
 
 class ChatHistory(list):

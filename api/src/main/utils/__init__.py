@@ -272,12 +272,11 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "The location to get weather for (location must be set in English only)"
+                        "description": "Place name in English"
                     },
                     "unit": {
                         "type": "string",
-                        "enum": ["celsius", "fahrenheit"],
-                        "description": "Temperature unit"
+                        "enum": ["celsius", "fahrenheit"]
                     }
                 },
                 "required": ["location"]
@@ -291,18 +290,16 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "The location to get forecast for (location must be set in English only)"
+                        "description": "Place name in English"
                     },
                     "days": {
                         "type": "integer",
-                        "description": "Number of days to forecast (0-15, supported by Open-Meteo API)",
                         "minimum": 0,
                         "maximum": 15
                     },
                     "unit": {
                         "type": "string",
-                        "enum": ["celsius", "fahrenheit"],
-                        "description": "Temperature unit"
+                        "enum": ["celsius", "fahrenheit"]
                     }
                 },
                 "required": ["location"]
@@ -316,11 +313,11 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "date": {
                         "type": "string",
-                        "description": "Date in YYYY-MM-DD format"
+                        "description": "YYYY-MM-DD"
                     },
                     "country": {
                         "type": "string",
-                        "description": "ISO country code (US, KR, JP, GB, etc.)",
+                        "description": "ISO country code, e.g. KR",
                         "default": "US"
                     }
                 },
@@ -335,12 +332,11 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "country": {
                         "type": "string",
-                        "description": "ISO country code (US, KR, JP, GB, etc.)",
+                        "description": "ISO country code, e.g. KR",
                         "default": "US"
                     },
                     "days": {
                         "type": "integer",
-                        "description": "Number of days to look ahead (default: 30)",
                         "default": 30,
                         "minimum": 1,
                         "maximum": 365
@@ -357,15 +353,14 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "from_currency": {
                         "type": "string",
-                        "description": "Source currency code (e.g., USD, EUR, KRW)"
+                        "description": "Currency code, e.g. USD"
                     },
                     "to_currency": {
                         "type": "string",
-                        "description": "Target currency code (e.g., USD, EUR, KRW)"
+                        "description": "Currency code, e.g. KRW"
                     },
                     "amount": {
                         "type": "number",
-                        "description": "Amount to convert (default: 1.0)",
                         "default": 1.0,
                         "minimum": 0.01
                     }
@@ -380,8 +375,7 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "type": "object",
                 "properties": {
                     "expression": {
-                        "type": "string",
-                        "description": "Mathematical expression to evaluate"
+                        "type": "string"
                     }
                 },
                 "required": ["expression"]
@@ -389,24 +383,21 @@ FunctionCalling.DEFAULT = FunctionCalling(
         ),
         FunctionSchema(
             name="search_web",
-            description="Search the web for information using SerpApi with robust fallbacks",
+            description="Search the web",
             parameters={
                 "type": "object",
                 "properties": {
                     "query": {
-                        "type": "string",
-                        "description": "Search query string"
+                        "type": "string"
                     },
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of results to return (default: 10)",
                         "default": 10,
                         "minimum": 1,
                         "maximum": 50
                     },
                     "engine": {
                         "type": "string",
-                        "description": "Search engine to use (google, bing, duckduckgo)",
                         "enum": ["google", "bing", "duckduckgo"],
                         "default": "google"
                     }
@@ -416,21 +407,19 @@ FunctionCalling.DEFAULT = FunctionCalling(
         ),
         FunctionSchema(
             name="search_website",
-            description="Search within a specific website or perform general web search",
+            description="Search within one website",
             parameters={
                 "type": "object",
                 "properties": {
                     "query": {
-                        "type": "string",
-                        "description": "Search query string"
+                        "type": "string"
                     },
                     "site_url": {
                         "type": "string",
-                        "description": "Specific website domain to search within (optional, e.g., 'docs.python.org')"
+                        "description": "Domain, e.g. docs.python.org"
                     },
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of results to return (default: 10)",
                         "default": 10,
                         "minimum": 1,
                         "maximum": 50
@@ -446,12 +435,10 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "type": "object",
                 "properties": {
                     "url": {
-                        "type": "string",
-                        "description": "URL of the webpage to fetch"
+                        "type": "string"
                     },
                     "extract_text": {
                         "type": "boolean",
-                        "description": "Whether to extract text content from the page (default: true)",
                         "default": True
                     }
                 },
@@ -466,7 +453,7 @@ FunctionCalling.DEFAULT = FunctionCalling(
                 "properties": {
                     "tool_call_cache_id": {
                         "type": "string",
-                        "description": "The id of the previous tool call (from <cached_result:ID>)"
+                        "description": "The ID in <cached_result:ID>"
                     }
                 },
                 "required": ["tool_call_cache_id"]
