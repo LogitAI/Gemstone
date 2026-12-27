@@ -121,8 +121,9 @@ rendered prompt tokens are compared with the cached token sequence up to their l
 prefix (at most `len(input_ids) - 1`, so at least one token is always prefilled), `cache.crop()`
 removes the trailing tokens beyond that prefix, and `generate` prefills only the remaining suffix.
 When a chat template renders an earlier turn differently (for example, Qwen3 dropping earlier
-`<think>` blocks), the common prefix is shorter and accuracy is preserved. The system-prompt
-timestamp prefix is fixed when the session is created so that the leading tokens stay identical
+`<think>` blocks), the common prefix is shorter and accuracy is preserved. The time a
+conversation began is a system message of its own after the model's system prompt, so that this and the tools,
+which a template writes at its end, are the same tokens in every conversation; it is fixed when the session is created so that the leading tokens stay identical
 across turns of the same session. A session's KV cache is freed when the session closes or expires
 (S1.3), when its model is unloaded or evicted (S1.14), and from the least recently used session
 first when the total bytes of all sessions' KV caches exceed `GEMSTONE_MAX_SESSION_KV_MEMORY`
@@ -1244,7 +1245,8 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
 - **A conversation is a session (implemented).** `chat` goes on with the session (S1.3) of the message before it when the
   model and the first message of the history are the same. So the system prompt keeps its time, the KV cache and the
   tool results are used again (S1.4), a reply reads only what is new, and it runs on the compiled model (S1.11). Any
-  other message starts a new session and closes the last: the app holds one conversation's KV cache at a time.
+  other message starts a new session and closes the last: the app holds one conversation's KV cache at a time. The new
+  one takes the KV cache of the last over, if the model is the same, and reads only what follows their common beginning.
 - **Configuration (implemented; agent proposal, not confirmed).** #42 asks for options for model paths and
   resource limits. The app calls `inapp.configure(...)` once, before `models()` and `chat()`, with
   settings it owns instead of the server's environment variables:
