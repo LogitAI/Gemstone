@@ -115,7 +115,7 @@ def test_registry_models_hides_other_repos_but_keeps_catalogue_and_aliases(hub):
 E4B = "google/gemma-4-E4B-it-qat-mobile-transformers"
 
 
-@pytest.mark.parametrize("memory, enough", [(16_000_000_000, True), (6_000_000_000, False), (None, True)])
+@pytest.mark.parametrize("memory, enough", [(7_442_744 * 1024, True), (6_000_000_000, False), (None, True)])
 def test_an_offer_has_its_size_and_whether_the_device_has_the_memory(hub, monkeypatch, memory, enough):
     monkeypatch.setattr(registry_module, "device_memory", lambda: memory)
     reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))

@@ -100,7 +100,8 @@ class Offer:
 
 
 OFFERS: Tuple[Offer, ...] = (
-    # Its weights stay in their file, so they are not all in memory at once. The least memory is an agent proposal.
+    # On a Galaxy Z Flip4 (7.6 GB as Android reports it, sold as 8 GB) it takes at most 3.2 GB: 0.8 GB of its own and
+    # 2.4 GB of pages of its file. No smaller phone was measured: the least memory is an agent proposal.
     Offer("google/gemma-4-E4B-it-qat-mobile-transformers", "Gemma 4 E4B", "Google's checkpoint for mobile devices",
           3_557_294_507, 7_000_000_000),
 )
