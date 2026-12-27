@@ -223,3 +223,32 @@ def test_session_kv_cache_evicts_oldest_session_over_memory_budget(sessions, mon
 
     assert s1.kv_cache.past_key_values is None  # older session's KV was evicted
     assert s2.kv_cache.past_key_values is not None and s2.kv_cache.memory_bytes == 1200
+
+
+def test_the_session_just_used_keeps_its_beginning_when_it_is_over_the_budget_alone(sessions, monkeypatch):
+    import torch
+    from transformers.cache_utils import DynamicCache
+
+    def filled(length):
+        cache, states = DynamicCache(), torch.arange(length * 4.0).view(1, 1, length, 4)
+        for layer in range(2):
+            cache.update(states, states, layer)
+        return cache  # 64 bytes a token
+
+    other, talk = Session("qwen3"), Session("qwen3")
+    monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", "640")  # 10 tokens
+    other.kv_cache.store("m", list(range(4)), filled(4))
+    talk.kv_cache.store("m", list(range(25)), filled(25))
+    Session.enforce_kv_budget(talk.kv_cache)
+
+    assert other.kv_cache.past_key_values is None
+    kv = talk.kv_cache
+    assert kv.token_ids == list(range(10)) and kv.seq_length() == 10 and kv.memory_bytes == 640
+    for layer in kv.past_key_values.layers:
+        assert layer.keys.flatten().tolist() == [float(i) for i in range(40)]
+        assert layer.keys.untyped_storage().nbytes() == 160  # the rest is given back, not only hidden
+    assert kv.prepare("m", list(range(12))) is kv.past_key_values and kv.seq_length() == 10
+
+    other.kv_cache.store("m", list(range(4)), filled(4))  # the older session, used last
+    Session.enforce_kv_budget(other.kv_cache)
+    assert kv.past_key_values is None and other.kv_cache.token_ids == list(range(4))

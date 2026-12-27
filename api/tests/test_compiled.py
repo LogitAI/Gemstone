@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import kv_cache
 from api.src.main.kv_cache import (
-    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, static_cache, takes_static_cache,
+    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, shorten, static_cache, takes_static_cache,
 )
 from api.src.main.settings import SessionKVCache
 
@@ -116,6 +116,19 @@ def test_until_the_graphs_are_there_a_session_has_a_growing_cache(stand_in):
     assert replies == want[:3]
 
 
+def test_a_session_over_the_budget_goes_on_with_the_beginning_it_kept(stand_in, monkeypatch):
+    """ On both kinds of cache: the replies are those of a session without a limit. """
+    background = stand_in._compiled.torchnative_compile["background"]
+    for background.ready in (False, True):
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", "0")
+        want, whole = _talk(stand_in, GREEDY)
+        each = whole.memory_bytes // whole.seq_length()
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", str(each * 20))
+        got, kept = _talk(stand_in, GREEDY)
+        assert got == want
+        assert whole.seq_length() > 20 == kept.seq_length() == len(kept.token_ids)
+
+
 def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
     import torch
 
@@ -135,6 +148,24 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
             assert cache_length(cache) == 3
         want = model(torch.tensor([[5, 6, 7, 20, 21]]), use_cache=True).logits[:, -1]
         for cache in (large, moving):
+            got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
+                        attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
+            assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+
+
+def test_a_shortened_cache_goes_on_as_if_it_had_read_no_more(engine):
+    import torch
+
+    model, ids = engine.model, torch.tensor([[5, 6, 7, 8, 9, 10]])
+    with torch.no_grad():
+        want = model(torch.tensor([[5, 6, 7, 20, 21]]), use_cache=True).logits[:, -1]
+        preallocated = static_cache(model, 8)
+        model(ids, past_key_values=preallocated, use_cache=True)
+        for cache in (preallocated, growing_cache(model, preallocated)):
+            shorten(cache, 3)
+            assert cache_length(cache) == 3
+            if hasattr(cache, "torchnative_most"):  # its unused space is empty again
+                assert not cache.layers[0].keys[:, :, 3:].any() and cache.layers[0].keys[:, :, :3].any()
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
             assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
@@ -178,14 +209,18 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
         engine.close()
 
 
-def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
+def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
     """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights). """
     import inspect
 
     import torch
     from api.src.main.engine import Engine
 
-    from .test_gemma4_assistant import make_drafter, make_target
+    from .test_gemma4_assistant import SHAPE, make_drafter, make_target
+
+    # torchnative makes a drafter's graphs from 5 to 13 tokens held, below the window and above it. The window of
+    # those tests, 8, lies among them, and then the graph below it is not seen again. Real ones have 512 and more.
+    monkeypatch.setitem(SHAPE, "sliding_window", 32)
 
     try:
         from torchnative.compile import in_background
@@ -202,6 +237,9 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
             with _Uncompiled(engine):
                 want = want or _reply(engine, list(ASK), **GREEDY)
             compiled = engine._compiled.torchnative_compile
+            if load == 2:  # at once: the reply waits for the graphs, and takes them
+                assert _reply(engine, list(ASK), **GREEDY) == want
+                assert compiled["background"].ready and compiled["engine"].stats["hit"] > 0
             assert compiled["background"].wait(300), compiled["background"].error
             assert len(list(graphs.iterdir())) == 1
             assert (compiled["engine"].stats["translate"] == 0) == (load == 2)
@@ -209,6 +247,41 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
                 assert _reply(engine, list(ASK), draft=draft, **GREEDY) == want
         finally:
             engine.close()
+
+
+@pytest.mark.parametrize("ends", ["ready", "compiles", "failed", "cancelled", "too long"])
+def test_a_reply_waits_for_kept_graphs_and_for_nothing_else(ends):
+    import threading
+    import time
+    from api.src.main.engine import Engine
+
+    looked, cancel = [], threading.Event()
+
+    class Background:
+        ready, error = False, None
+
+        def wait(self, timeout):
+            looked.append(timeout)
+            if len(looked) == 3:
+                self.ready = ends == "ready"
+                self.error = ValueError() if ends == "failed" else None
+                stats["translate"] = int(ends == "compiles")
+                if ends == "cancelled":
+                    cancel.set()
+            time.sleep(0.001)
+            return self.ready
+
+    stats, engine = {"translate": 0}, Engine.__new__(Engine)
+    engine._compiled = SimpleNamespace(torchnative_compile={"background": Background(), "engine": SimpleNamespace(stats=stats)})
+    engine._wait_for_kept_graphs(cancel)
+    assert not looked, "nothing was kept, so the graphs come from a compile"
+    engine._graphs_were_kept = True
+    engine._wait_for_kept_graphs(cancel, most=0.1 if ends == "too long" else 60)
+    assert len(looked) == 3 or ends == "too long" and len(looked) > 3
+    looked.clear()
+    cancel.clear()
+    engine._wait_for_kept_graphs(cancel, most=0)
+    assert bool(looked) == (ends == "cancelled"), "one wait for each load"
 
 
 def test_what_a_window_dropped_is_not_rewound_to(engine):

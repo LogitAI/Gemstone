@@ -117,6 +117,27 @@ def rewind(cache, length: int) -> None:
         cache.crop(-(cache_length(cache) - length))
 
 
+def shorten(cache, length: int) -> None:
+    """ `rewind`, and the memory of what was cut off goes back, one layer after the other. """
+    import torch
+
+    rewind(cache, length)
+    static = _static_layers(cache)
+    if static and not hasattr(cache, "torchnative_most"):
+        return  # transformers' own has all its memory from the start, and compiled code may hold on to it
+    for layer in _holding(cache):
+        for name in ("keys", "values"):
+            old = getattr(layer, name)
+            if static:  # its room stays: the memory behind zeros is taken when something is written there
+                new = torch.zeros_like(old)
+                new.index_copy_(2, torch.arange(length, device=old.device), old[:, :, :length])
+                torch._dynamo.mark_static_address(new)
+            else:
+                new = old.clone()
+            setattr(layer, name, new)
+            del old, new
+
+
 def can_rewind(cache, length: int) -> bool:
     """
     Whether `rewind` to `length` leaves every layer what it needs. A sliding-window layer drops the tokens

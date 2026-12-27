@@ -103,8 +103,9 @@ class Offer:
 OFFERS: Tuple[Offer, ...] = (
     # On a Galaxy Z Flip4 (7.6 GB as Android reports it, sold as 8 GB) it takes at most 3.2 GB: 0.8 GB of its own and
     # 2.4 GB of pages of its file. No smaller phone was measured: the least memory is an agent proposal.
-    Offer("google/gemma-4-E4B-it-qat-mobile-transformers", "Gemma 4 E4B", "Google's checkpoint for mobile devices",
-          3_557_294_507, 7_000_000_000),
+    # Korean: 38 % fewer bits a character than Qwen3-0.6B, better in each of 10 texts, and 10 % fewer than E4B q4_0.
+    Offer("google/gemma-4-E4B-it-qat-mobile-transformers", "Gemma 4 E4B",
+          "Google's checkpoint for mobile devices, recommended for Korean", 3_557_294_507, 7_000_000_000),
 )
 
 DEFAULT_KEEP_ALIVE = 300.0  # seconds, as Ollama
