@@ -514,8 +514,8 @@ request. An answer never depends on earlier requests; the time it takes may.
 - Reading in parts can change the last bits, and so an answer, against versions before this one.
   Measured on a Mac mini (M1, 4 threads, torchnative after 0.1.0b12, Qwen3-0.6B in `q8_0`, compiled): 24 tokens'
   logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
-  longer (4.6 s against 4.4 s). Second question of a talk of 3,800 tokens: first token after 1.0 s
-  instead of 9.2 s, one run each.
+  longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
+  talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
 
 Tests: `api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
