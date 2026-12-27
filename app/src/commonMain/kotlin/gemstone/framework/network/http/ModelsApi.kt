@@ -2,6 +2,7 @@ package gemstone.framework.network.http
 
 import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.ModelCatalog
+import gemstone.framework.network.ModelOffer
 import gemstone.framework.network.PullProgress
 import gemstone.framework.network.ServerAddress
 import gemstone.framework.network.appHttpClient
