@@ -915,7 +915,9 @@ alone (stage A); drafting inside the batch is decided after measuring.
   tie. In bf16 the rounding is large enough to see: up to 0.44 in a logit with `Qwen/Qwen3-0.6B`, and most seeded
   replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
   the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
-  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal, except with a checkpoint that rounds its
+  activations to 8 bits, such as Google's `...-qat-mobile-transformers`. There the smallest difference can move an
+  activation by a whole step, so a drafted and a plain greedy reply may differ where two tokens are practically tied.
 - A Gemma 4 checkpoint with vision and audio towers (`model_type` `gemma4`: E2B, E4B) loads as its language model
   alone (`Gemma4ForCausalLM`), and its memory estimate (S1.14) leaves the towers out: 0.95 GB in bf16, with what
   joins them to the language model. A pull still downloads them, as the checkpoint is one file. So does Google's
