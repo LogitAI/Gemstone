@@ -39,6 +39,8 @@ Cross-device sync ([#167](https://github.com/LogitAI/Gemstone/issues/167)) and a
   ([#358](https://github.com/LogitAI/Gemstone/issues/358)). The two ways round differently, so also a greedy or a
   seeded answer may go on with other words when somebody else asks at the same time. What was sent never changes, and an
   answer never depends on earlier requests.
+- **Several requests at once are answered faster**, as each reads its own keys only and nothing is copied together for a
+  step ([#365](https://github.com/LogitAI/Gemstone/issues/365)).
 - **Long prompts are read in parts of 512 tokens**, so that the next request of the same client can go on from
   them. An answer can differ once from the one the version before gave.
 

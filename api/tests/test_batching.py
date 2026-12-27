@@ -241,25 +241,48 @@ def test_batched_decode_runs_on_plain_sdpa(engine, monkeypatch):
 
 
 def test_a_request_in_a_batch_attends_to_its_own_keys_only(engine, monkeypatch):
-    """ #365: the keys an attention call gets never exceed what its longest request holds, and the text is as if alone. """
+    """ #365: the keys of a step are as many as that request has, in memory of its own, and the text is as if alone. """
     import torch.nn.functional as F
 
     monkeypatch.setattr(engine, "alone_first", False)
     long = [{"role": "user", "content": "Once upon a time there was a small house in the forest, and in it " * 30}]
-    calls = [(PROMPTS[0], {}), (long, {}), (PROMPTS[2], {})]
-    alone = [generate(engine, messages) for messages, _ in calls]
+    calls = [(PROMPTS[0], dict(max_new_tokens=24)), (long, dict(max_new_tokens=40)), (PROMPTS[2], dict(max_new_tokens=8))]
+    alone = [generate(engine, messages, **kwargs) for messages, kwargs in calls]
     original, seen = F.scaled_dot_product_attention, []
 
     def watching(query, key, *args, **kwargs):
-        seen.append((query.shape[2], key.shape[2]))
+        if query.shape[2] == 1:
+            seen.append((key.shape[2], key.data_ptr()))
         return original(query, key, *args, **kwargs)
 
     monkeypatch.setattr(F, "scaled_dot_product_attention", watching)
-    chunks, _ = run_concurrently(engine, calls)
-    assert ["".join(c) for c in chunks] == alone
+    for _ in range(2):  # the second batch gets the same places in transformers' pages
+        chunks, _ = run_concurrently(engine, calls)
+        assert ["".join(c) for c in chunks] == alone
     size = lambda messages: len(engine.tokenizer(engine.tokenizer.apply_chat_template(  # noqa: E731
         messages, chat_template=engine.chat_template, add_generation_prompt=True, tokenize=False))["input_ids"])
-    together, longest = sum(size(m) for m, _ in calls), size(long)
-    steps = [keys for rows, keys in seen if rows == 1]
-    assert steps and max(steps) <= longest + GREEDY["max_new_tokens"] < together + len(calls)
-    assert min(steps) < longest  # the short ones have calls of their own
+    whole = {size(messages) + step for messages, kwargs in calls for step in range(kwargs["max_new_tokens"])}  # 0: a prompt whose last token came alone
+    assert {keys for keys, _ in seen} <= whole
+    # Nothing is copied together for a step: every layer reads the same memory again, and a few of them per request.
+    assert len({place for _, place in seen}) < len(seen) / 4
+    assert not hasattr(engine._batcher.manager.batch_processor.cache, "own_keys")  # freed with the batch
+
+
+def test_the_keys_of_a_request_grow_and_never_belong_to_another():
+    import torch
+    from types import SimpleNamespace
+    from api.src.main.batch_attention import STEP, _OwnKeys
+
+    allocator = SimpleNamespace(block_physical_stride=10, block_table={"a": [0, 2], "b": [1]})
+    own, given = _OwnKeys(allocator), torch.randn(1, 2, STEP + 40, 4)
+    for start, end in ((0, 30), (30, STEP), (STEP, STEP + 1), (STEP + 1, STEP + 40)):
+        key, value = own.add(0, start, given[:, :, start:end], -given[:, :, start:end])
+        assert torch.equal(key, given[:, :, :end]) and torch.equal(value, -given[:, :, :end])
+    own.add(10, 0, given[:, :, :5], given[:, :, :5])
+    assert set(own.held) == {0, 10}
+    del allocator.block_table["a"]  # it has ended, and "c" gets its place
+    allocator.block_table["c"] = [0]
+    key, _ = own.add(0, 0, given[:, :, 7:9], given[:, :, 7:9])
+    assert torch.equal(key, given[:, :, 7:9])
+    with pytest.raises(RuntimeError, match="tokens in the cache"):
+        own.add(0, 5, given[:, :, :1], given[:, :, :1])
