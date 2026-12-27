@@ -191,10 +191,28 @@ The tools:
   holds `tool_call_caches` (call id -> full result). The server stores every tool result there when
   the tool finishes; the client's history keeps only the `<cached_result:<call id>>` placeholder.
   `get_cache_data(tool_call_cache_id)` (default tool, `harness/tools/stored.py`) returns the cached result,
-  or `Cache '<id>' not found`, so a later turn answers from an earlier result without calling the
-  original tool again. The Qwen3 system prompt for replies without thinking tells the model to check the cache first. The cache
+  or `Cache '<id>' not found`. The Qwen3 system prompt for replies without thinking tells the model to
+  look at the earlier results first. The cache
   is passed to `Harness.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
   session closes. It lives in memory only and is not shared between sessions.
+- **What later prompts show of a result (#358, `harness/results.py`; the owner agreed to 1,024 tokens).**
+  Given only the placeholder, Qwen3-0.6B fetched the result in none of 12 talks. So the harness
+  puts the stored result in the place of its placeholder. This is the built-in harness only: the
+  public routes change no message (S1.12).
+  - In the turn of the call the model reads the whole result. Later, up to 1,024 tokens of the model's
+    tokenizer stand as they did, so the session's KV cache goes on past them; 512 on Android and iOS for
+    now, because of memory. A longer result shows its beginning, cut at the end of a line or a word, and
+    one line that names `get_cache_data` and the ID.
+  - When the prompt and its answer (`max_new_tokens`, or without a limit 1,024 tokens, at most a quarter
+    of the context) do not fit the context, results shrink to their first line, at most 40 tokens, and the
+    ID: the oldest first, those of the last two questions last, until a quarter of the context is free. So
+    the prompt is read again once in many turns. On Android and iOS the tokens that
+    `GEMSTONE_MAX_SESSION_KV_MEMORY` holds are a second limit. If all this is not enough, the talk is too long (S1.12).
+  - What was chosen for a result stays for the session, so a text that was sent never changes back.
+  - After a restart, or with an ID the session does not know, the placeholder stays.
+  - **Text from the web stays in the prompt longer.** A page that tries to give the model orders does so
+    in every later turn that shows it, not only in the turn that fetched it. It stands in the `tool` role
+    as before; nothing filters it.
 - Call ids are `call_<YYYYmmddHHMMSS>_<8 hex>`, unique even within one second (the former
   one-second-resolution id made same-second calls share an id and would have overwritten each
   other's cache entry). Session ids are unique too (S1.3), so sessions never share a cache.
@@ -209,7 +227,7 @@ The tools:
   at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying;
   for a chat that is too long it says so and suggests a new one.
 - Code: `api/src/main/harness/`.
-  Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_robustness.py` (#113).
+  Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_results.py` (later prompts), `api/tests/test_tool_robustness.py` (#113).
 
 ### S1.7 Models: `implemented` · G5
 

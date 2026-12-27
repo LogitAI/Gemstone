@@ -144,6 +144,14 @@ class SessionKVCache:
             return 0
         return cache_length(self.past_key_values)
 
+    @property
+    def room(self) -> Optional[int]:
+        """ How many tokens fit `GEMSTONE_MAX_SESSION_KV_MEMORY`, or None before the first reply or without a limit. """
+        budget, held = max_session_kv_memory(), self.seq_length()
+        if budget <= 0 or not held or not self.memory_bytes:
+            return None
+        return budget * held // self.memory_bytes
+
     def clear(self) -> None:
         self.hf_id = None
         self.token_ids = []
@@ -237,6 +245,7 @@ class Session:
             self.last_used = clock()
             self.created = datetime.now()  # the time the conversation is told (S1.4)
             self.tool_call_caches: dict[str, str] = {}  # tool call id -> result (S1.6)
+            self.tool_result_views: dict[str, str] = {}  # tool call id -> what later prompts show of it (S1.6)
             self.kv_cache = SessionKVCache()  # per-session DynamicCache (S1.4, #211)
             with self.__lock:
                 self.__sessions[self.session_id] = self
@@ -255,6 +264,7 @@ class Session:
         for sid, session in expired:
             logger.info("Session %s EXPIRED after %.0f s idle", sid, ttl)
             session.tool_call_caches.clear()
+            session.tool_result_views.clear()
             kv = getattr(session, "kv_cache", None)
             if kv is not None:
                 kv.clear()
@@ -267,6 +277,7 @@ class Session:
         if session is None:
             raise ValueError(f"Session {session_id} not found")
         session.tool_call_caches.clear()
+        session.tool_result_views.clear()
         kv = getattr(session, "kv_cache", None)
         if kv is not None:
             kv.clear()

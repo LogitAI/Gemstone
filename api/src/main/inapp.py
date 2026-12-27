@@ -254,7 +254,8 @@ def chat(model_id: str, history: List[dict], message: str, registry=None,
         chat_history = ChatHistory(time_prefix=time_prefix(session.created))
         chat_history.extend(history)
         tokens = Harness(lease.model).chat(chat_history, message, cancel=cancel,
-                                           tool_call_caches=session.tool_call_caches, session_kv=session.kv_cache)
+                                           tool_call_caches=session.tool_call_caches,
+                                           tool_result_views=session.tool_result_views, session_kv=session.kv_cache)
         for token in tokens:
             if token:
                 yield token

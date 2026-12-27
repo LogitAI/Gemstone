@@ -2,8 +2,8 @@
 Per-session tool-result cache. Idea and first implementation from PR #53 by @Mir47-47.
 
 The server keeps every tool result of a session in `Session.tool_call_caches` (call id -> result).
-The client's history holds only the placeholder `<cached_result:<call id>>`, so a later turn reads
-the result back with the `get_cache_data` tool instead of calling the original tool again.
+The client's history holds only the placeholder `<cached_result:<call id>>`, and `results.py` puts the
+result back into the prompt. Of a long one only the beginning, and `get_cache_data` returns all of it.
 """
 from json import dumps
 
