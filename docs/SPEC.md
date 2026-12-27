@@ -474,6 +474,8 @@ speed counts most. When a second one comes that the batch can serve, both go on 
   batch ends. transformers keeps them in pages and copies all of them together for each layer in each step; its pages are only counted
   now, not written. Not so with `eager_paged` and in the layers with a sliding window. When the pages run out, transformers
   starts a request anew, as before.
+  Three requests of about 1,520 tokens: a step takes 70 ms instead of 223, two 61 instead of 149, one 45 instead of 87
+  ([`serving/engine.md`](serving/engine.md) §7.2.2).
 - A request that joins a running batch stays in it, also when it is the last one.
 - `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).
 - Measured once each (Mac mini M1, 4 threads, torchnative 0.1.0b13 candidate, Qwen3-0.6B `q8_0`, compiled), alone first

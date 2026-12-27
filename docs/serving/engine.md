@@ -293,3 +293,25 @@ Not changed, and why:
 - The request threads' `queue.get(timeout=0.05)` and the dispatcher's `get_result(timeout=0.1)`
   wake on each token; the timeouts only bound cancel detection and the loop's stop. No per-step
   cost was found there.
+
+#### 7.2.2 One, two and three requests with long prompts (#365)
+
+Qwen3-0.6B `q8_0`, Mac mini M1, 4 threads, wheel of torchnative 0.1.0b13 (cp313), transformers 5.23.0, prompts of about
+1,520 tokens, 24 new ones, all requests at once, three rounds on a Mac with other programs open. Medians; "before" is transformers'
+own attention, "after" is `api/src/main/batch_attention.py`. A step gives one token to each request.
+
+| requests | step before | of it copying the pages together | step after | prompts before | prompts after | whole before | whole after |
+|---|---|---|---|---|---|---|---|
+| 1 | 87 ms | 38 ms | 45 ms | 341 tok/s | 324 tok/s | 6.9 s | 6.4 s |
+| 2 | 149 ms | 75 ms | 61 ms | 277 tok/s | 323 tok/s | 14.5 s | 11.7 s |
+| 3 | 223 ms | 112 ms | 70 ms | 222 tok/s | 308 tok/s | 25.3 s | 17.2 s |
+
+Alone, not in the batch, a step takes 58 ms uncompiled and 48 ms compiled, and the prompt is read at 430 tok/s compiled.
+
+- **The copy was the largest part of a step.** transformers keeps the cache in pages of 64 tokens, those of all layers in turn,
+  and copied the whole cache of each request together for each layer in each step.
+- **The attention read everybody's keys.** In the prompts of three requests it took 8.9 s, now 2.4 s.
+- **Not compiled costs little now**: the step of one request in the batch is as fast as the compiled one.
+- **The prompt of one request is read 5 % slower than before.** Probably its memory, which grows by 512 tokens at a time and is
+  copied then; not looked into.
+- **Passes of 256 tokens** cost less than thought: alone, 256 against 512 against whole gave 385, 393 and 437 tok/s.
