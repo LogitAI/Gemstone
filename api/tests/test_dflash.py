@@ -106,6 +106,7 @@ def run(engine, prompt, monkeypatch, draft, **kwargs):
     hook = engine.model.register_forward_hook(lambda *_: passes.append(1))
     try:
         with monkeypatch.context() as patch:
+            patch.setattr(engine, "_compiled", None)  # else it answers from its graphs, once they are there
             patch.setattr(engine.model, "generate", recording)
             text = "".join(engine([{"role": "user", "content": prompt}], draft=draft, **{"max_new_tokens": 40, **kwargs}))
     finally:

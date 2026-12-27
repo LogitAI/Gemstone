@@ -81,6 +81,7 @@ def run(engine, prompt, monkeypatch, draft, **kwargs):
     try:
         with monkeypatch.context() as patch:
             patch.setattr(engine, "_batcher", None)
+            patch.setattr(engine, "_compiled", None)  # else it answers from its graphs, once they are there
             patch.setattr(engine.model, "generate", recording)
             text = "".join(engine([{"role": "user", "content": prompt}], draft=draft,
                                   **{"max_new_tokens": 24, **kwargs}))
