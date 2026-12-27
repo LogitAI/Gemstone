@@ -15,6 +15,7 @@ import gemstone.framework.network.ChatTransports
 import gemstone.framework.network.InAppChatTransport
 import gemstone.framework.network.PmpPythonBridge
 import gemstone.framework.network.PythonInAppEngine
+import gemstone.framework.network.engineThreads
 import gemstone.framework.network.http.serverSettings
 import gemstone.framework.network.settings.AndroidSettings
 import gemstone.framework.ui.viewmodel.AIModelViewModel
@@ -47,6 +48,11 @@ class MainActivity : ComponentActivity() {
                 // through JNI with a Context on Android, which Python cannot do: it panics. Downloads take
                 // huggingface_hub's plain HTTPS path instead (#42). A value already set wins.
                 Os.setenv("HF_HUB_DISABLE_XET", "1", false)
+                // torchnative reads its thread count from here, once: before Python starts (SPEC S3.1).
+                engineThreads().toString().let { threads ->
+                    Os.setenv("RAYON_NUM_THREADS", threads, false)
+                    Os.setenv("CANDLE_NUM_THREADS", threads, false)
+                }
                 PythonBootstrap.initialize(this)
                 // No server configured (S2.7): chat with the models stored on the device (SPEC S3.1). The
                 // settings dialog switches through the same selectFor when the address changes.

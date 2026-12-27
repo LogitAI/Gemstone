@@ -30,6 +30,7 @@ EOS = "<EOS>"
 
 _lock = threading.Lock()
 _configured: Optional[Registry] = None
+_talk: dict = {}  # the conversation the app is in: its session's `id`, `model` and the history's `opening`
 
 
 def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, None] = None,
@@ -74,8 +75,7 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
                       **{**assistant_options(hf_id, store, speculation), **options, **cls.engine_options})
 
     if threads is not None:
-        import torch
-        torch.set_num_threads(threads)
+        _use_threads(threads)
     new = Registry(loader=load, store=store, max_loaded=max_loaded, max_memory=memory, aliases=aliases,
                    speculation=speculation)
     global _configured
@@ -84,6 +84,19 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
     if old is not None:
         old.unload()
     return new
+
+
+def _use_threads(threads: int) -> None:
+    """
+    torchnative (0.1.0b12) has no `set_num_threads`: its thread pools take their size from the environment
+    when they are first used, so there this has to come before the first computation.
+    """
+    os.environ["RAYON_NUM_THREADS"] = os.environ["CANDLE_NUM_THREADS"] = str(threads)
+    import torch
+    try:
+        torch.set_num_threads(threads)
+    except NotImplementedError:
+        pass
 
 
 def current() -> Registry:
@@ -97,6 +110,7 @@ def reset() -> None:
     global _configured
     with _lock:
         old, _configured = _configured, None
+        _talk.clear()
     if old is not None:
         old.unload()
 
@@ -157,6 +171,28 @@ def delete(model_id: str, registry=None) -> None:
         raise LookupError(f"model '{model_id}' is not on this device")
 
 
+def _session_for(hf_id: str, history: List[dict], message: str):
+    """
+    The session (S1.3) of the conversation this message goes on with, or a new one in place of the last. It
+    keeps what the server keeps for a WebSocket session: the time the system prompt names, the tool results
+    and the KV cache, so that a reply reads only what is new and runs on the compiled model (S1.11).
+    """
+    from .settings import Session
+
+    opening = history[0].get("content") if history else message
+    with _lock:
+        goes_on = bool(history) and _talk.get("model") == hf_id and _talk.get("opening") == opening
+        last = _talk.get("id")
+        session = Session(hf_id, last if goes_on else None)
+        _talk.update(id=session.session_id, model=hf_id, opening=opening)
+    if last is not None and last != session.session_id:
+        try:
+            Session.close(last)
+        except ValueError:  # it expired
+            pass
+    return session
+
+
 def chat(model_id: str, history: List[dict], message: str, registry=None,
          cancel: Optional[threading.Event] = None) -> Iterator[str]:
     """
@@ -171,9 +207,11 @@ def chat(model_id: str, history: List[dict], message: str, registry=None,
     cancel = cancel if cancel is not None else threading.Event()
     tokens = None
     try:
-        chat_history = ChatHistory()
+        session = _session_for(hf_id, history, message)
+        chat_history = ChatHistory(time_prefix=session.created_prefix)
         chat_history.extend(history)
-        tokens = lease.model.chat(chat_history, message, cancel=cancel)
+        tokens = lease.model.chat(chat_history, message, cancel=cancel,
+                                  tool_call_caches=session.tool_call_caches, session_kv=session.kv_cache)
         for token in tokens:
             if token:
                 yield token

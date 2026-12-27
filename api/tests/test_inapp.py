@@ -11,6 +11,12 @@ from api.src.main.registry import Registry
 from api.tests.test_ollama_api import QWEN, SMOL, FakeEngine, FakeStore
 
 
+@pytest.fixture(autouse=True)
+def reset():
+    yield
+    inapp.reset()
+
+
 @pytest.fixture
 def setup():
     engines = {}
@@ -46,6 +52,38 @@ def test_a_chat_streams_the_websocket_frames_and_ends_with_eos(setup):
     sent = setup["engines"][QWEN].calls[0]["messages"]
     assert [m["content"] for m in sent if m["role"] in ("user", "assistant")][-3:] == ["Earlier", "Before", "Hi"]
     assert active(reg) == 0, "the lease is released after the stream ends"
+
+
+def said(call):
+    """ What the engine was given: the system prompt and the session's KV cache. """
+    return call["messages"][0]["content"], call["session_kv"]
+
+
+def test_a_conversation_keeps_its_time_and_its_kv_cache_from_one_message_to_the_next(setup):
+    reg = setup["registry"]
+    history = []
+    for message in ("Hi", "And then?", "Why?"):
+        reply = "".join(list(inapp.chat(QWEN, history, message, registry=reg))[:-1])
+        history += [{"role": "user", "content": message}, {"role": "assistant", "content": reply}]
+
+    first, *later = [said(call) for call in setup["engines"][QWEN].calls]
+    assert first[1] is not None
+    assert all(system == first[0] and kv is first[1] for system, kv in later)
+
+
+@pytest.mark.parametrize("history", [[], [{"role": "user", "content": "Another"}, {"role": "assistant", "content": "One"}]])
+def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(setup, history):
+    from api.src.main.settings import Session
+
+    reg = setup["registry"]
+    list(inapp.chat(QWEN, [], "Hi", registry=reg))
+    last = inapp._talk["id"]
+    list(inapp.chat(QWEN, history, "Hello", registry=reg))
+
+    (one, held), (two, other) = [said(call) for call in setup["engines"][QWEN].calls]
+    assert one != two and held is not other
+    with pytest.raises(ValueError):
+        Session.close(last)
 
 
 def test_a_stream_closed_early_releases_the_lease(setup):

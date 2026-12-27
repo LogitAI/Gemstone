@@ -323,6 +323,8 @@ Implemented (#84), `api/src/main/engine.py`:
   with `generate`'s own warpers, so a seeded reply on that path (a request with `typical_p` or
   `repeat_penalty` set, extra `generate` arguments, batching off, or a budget larger than the KV
   cache) differs once from what the same seed gave on `develop` before #182. Seeded batched replies are unchanged.
+- On torchnative and the CPU a Gemma 4 QAT checkpoint, whose weights stay packed, computes in float32 unless `dtype` says
+  otherwise. In the bfloat16 its config names, torchnative (0.1.0b12) does not compile it.
 - Concurrent callers are batched (S1.12). A request the batch cannot serve takes the exclusive
   path, where one `generate` runs at a time and concurrent callers wait and get the same output as
   sequential calls (#36). The exclusive path is used when batching is off (`batching=False`) or
@@ -1239,6 +1241,10 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   `chat(model_id, history, message)` yields the WebSocket stream's frames (S1.4), ending with `<EOS>`,
   through the same registry and lease as the server; the lease is released however the stream ends. A
   model that is not on the device raises `LookupError`: nothing is downloaded.
+- **A conversation is a session (implemented).** `chat` goes on with the session (S1.3) of the message before it when the
+  model and the first message of the history are the same. So the system prompt keeps its time, the KV cache and the
+  tool results are used again (S1.4), a reply reads only what is new, and it runs on the compiled model (S1.11). Any
+  other message starts a new session and closes the last: the app holds one conversation's KV cache at a time.
 - **Configuration (implemented; agent proposal, not confirmed).** #42 asks for options for model paths and
   resource limits. The app calls `inapp.configure(...)` once, before `models()` and `chat()`, with
   settings it owns instead of the server's environment variables:
@@ -1247,7 +1253,10 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
     `None` keeps the default Hugging Face cache.
   - `max_memory` (bytes, or a size such as `"3GB"`; 0 = no budget) and `max_loaded` (default 1): the
     registry's residency limits (S1.14).
-  - `threads`: torch's intra-op thread count for the process. `None` leaves torch's default.
+  - `threads`: torch's intra-op thread count for the process. `None` leaves torch's default. torchnative (0.1.0b12) has
+    no `set_num_threads` and reads `RAYON_NUM_THREADS` and `CANDLE_NUM_THREADS` when its thread pools are first used,
+    so `configure` sets these too, and there it has to come before the first computation. The Android app sets them
+    before Python starts, to the number of cores faster than the slowest kind, four at most; a value already set wins.
   - `device` (`cpu` by default, or `cuda`, `cuda:<index>`, `mps`) and `quantization` (a weight format,
     S1.16, for every model, or `{Hugging Face id: format}` for the models that need one): the engine options
     (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty, so every model loads as it is.

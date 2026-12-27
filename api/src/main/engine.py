@@ -196,8 +196,14 @@ class Engine:
         self._tokenizer_lock = threading.Lock()
         self.tokenizer = _LockedTokenizer(raw_tokenizer, self._tokenizer_lock)
         repair_kv_sharing()
-        _use_torchnative_quantizers()
-        model_kwargs.update(text_only(PreTrainedConfig.get_config_dict(model_id, **hub_kwargs)[0]))
+        config = PreTrainedConfig.get_config_dict(model_id, **hub_kwargs)[0]
+        if _use_torchnative_quantizers() and dtype is None and str(device) == "cpu" and _is_gemma_qat(config):
+            # Its weights stay packed as published. What the layers hand on is bfloat16 there, which
+            # torchnative's packed layers would turn to float32 and back, and its compile refuses.
+            import torch
+
+            model_kwargs["dtype"] = torch.float32
+        model_kwargs.update(text_only(config))
         model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
         phases.mark("weights")
         self.model = model.to(device).eval()
@@ -1635,15 +1641,23 @@ def check_device(device: str) -> None:
             raise ValueError(f"Device {device!r} is not available: mps needs Apple silicon and a torch built with MPS.")
 
 
-def _use_torchnative_quantizers() -> None:
+def _use_torchnative_quantizers() -> bool:
     """
     Have torchnative, where it is this torch, take the packed weights of a checkpoint that transformers would
     unpack in every forward (Gemma 4's QAT checkpoints). PyTorch, and a torchnative without it, load as before.
+    Returns whether it does.
     """
     try:
         import torchnative.quant.hf  # noqa: F401  (registers with transformers)
     except ImportError:
-        pass
+        return False
+    return True
+
+
+def _is_gemma_qat(config: Dict[str, Any]) -> bool:
+    """ Whether a checkpoint's config, as published, says that its weights are packed as Gemma 4's QAT ones are. """
+    quantization = config.get("quantization_config") or (config.get("text_config") or {}).get("quantization_config") or {}
+    return quantization.get("quant_method") == "gemma"
 
 
 def _quantization_config(name: str):

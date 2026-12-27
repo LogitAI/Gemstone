@@ -5,6 +5,7 @@ instead of the server's environment. A fake engine records what it was built wit
 a temp Hugging Face layout written by test_model_list's helpers; the default Hugging Face cache is a
 second temp directory holding another model, so a listing that reads it is caught. No model, no network.
 """
+import os
 import shutil
 import uuid
 from types import SimpleNamespace
@@ -92,6 +93,21 @@ def test_threads_set_torchs_thread_count(models_dir, monkeypatch):
     inapp.configure(models_dir=str(models_dir), threads=3, engine_class=RecordingEngine())
 
     assert calls == [3]
+
+
+def test_threads_reach_a_torch_that_reads_them_from_the_environment(models_dir, monkeypatch):
+    import torch
+
+    def missing(_):
+        raise NotImplementedError("torch.set_num_threads")
+
+    monkeypatch.setattr(torch, "set_num_threads", missing)  # as torchnative 0.1.0b12's
+    for name in ("RAYON_NUM_THREADS", "CANDLE_NUM_THREADS"):
+        monkeypatch.setenv(name, "9")
+
+    inapp.configure(models_dir=str(models_dir), threads=3, engine_class=RecordingEngine())
+
+    assert os.environ["RAYON_NUM_THREADS"] == os.environ["CANDLE_NUM_THREADS"] == "3"
 
 
 @pytest.mark.parametrize("setting, value", [
