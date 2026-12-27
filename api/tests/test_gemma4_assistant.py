@@ -380,6 +380,25 @@ def test_a_quantised_target_loads_without_its_towers_and_answers_the_same(gemma4
     assert bits(model, "model.") == bits(whole, "language_model.")
 
 
+def test_torchnative_computes_a_quantised_target_in_float32(gemma4, tmp_path, monkeypatch):
+    """ Its compile refuses the bfloat16 these checkpoints name (0.1.0b12), and every token was twice as slow. """
+    import torch
+
+    reason = capability_skip_reason("gemma_quantizer")
+    if reason:
+        pytest.skip(reason)
+    folder = make_quantised_target(tmp_path)
+    path = tmp_path / "config.json"
+    config = json.loads(path.read_text())
+    config["dtype"] = config["text_config"]["dtype"] = "bfloat16"
+    path.write_text(json.dumps(config))
+
+    for torchnative, dtype, expected in (
+            (True, None, torch.float32), (True, torch.bfloat16, torch.bfloat16), (False, None, torch.bfloat16)):
+        monkeypatch.setattr(engine_module, "_use_torchnative_quantizers", lambda: torchnative)
+        assert engine_module.Engine(folder, batching=False, compiled=False, dtype=dtype).model.model.norm.weight.dtype == expected
+
+
 def test_the_settings_of_a_quantised_checkpoint_go_by_the_names_of_the_language_model():
     settings = {"quant_method": "gemma", "num_bits": 4, "modules_to_not_convert": ["model.vision_tower", "model.language_model.norm"],
                 "module_quant_configs": {r"language_model\.embed_tokens$": {"num_bits": 2},
