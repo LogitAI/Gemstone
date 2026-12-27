@@ -1067,7 +1067,12 @@ and the built-in harness is not involved.
 
 Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
 
-@@MEASURED@@
+Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
+behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `q8_0`
+(Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
+requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
+JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
+later ones 24 to 71 s: the 2 GB of kept prompts hold 8,700 of the 12,160 tokens.
 
 Tests: `api/tests/test_messages_api.py` (a scripted engine).
 
