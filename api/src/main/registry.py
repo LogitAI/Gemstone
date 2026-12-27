@@ -33,7 +33,7 @@ import tempfile
 import threading
 import time
 
-from .engine import ModelBusy  # noqa: F401  (a load, or a request, that waited for a busy model; defined with the engine)
+from .engine import ModelBusy, PromptTooLong  # noqa: F401  (a load, or a request, that waited for a busy model; a prompt without room for an answer)
 from .models.gemma4_assistant import TOWER_PREFIXES, has_unused_towers
 
 @dataclass(frozen=True)
@@ -742,10 +742,13 @@ def available_memory() -> Optional[int]:
         return None
 
 
+def on_phone() -> bool:
+    return sys.platform in ("android", "ios")
+
+
 def assistants_of(hf_id: str) -> Tuple[AssistantEntry, ...]:
     """ The `ASSISTANTS` of a target that this device takes. """
-    phone = sys.platform in ("android", "ios")
-    return tuple(a for a in ASSISTANTS.get(hf_id, ()) if a.phones or not phone)
+    return tuple(a for a in ASSISTANTS.get(hf_id, ()) if a.phones or not on_phone())
 
 
 def assistant_for(hf_id: str, store, speculation: str) -> Optional[AssistantEntry]:
@@ -1095,6 +1098,15 @@ class Registry:
                 unloaded = self._schedule_locked(r)
             self._cond.notify_all()
         self._close(unloaded)
+
+    def forget_prompts(self) -> None:
+        """ Drop what the engines keep of the prompts they have read (S1.12). A model that answers goes on. """
+        with self._cond:
+            engines = [r.engine for r in self._residents.values()]
+        for engine in engines:
+            prefixes = getattr(engine, "_prefixes", None)
+            if prefixes is not None:
+                prefixes.clear()
 
     def set_keep_alive(self, hf_id: str, keep_alive: float) -> bool:
         """ Re-arm the keep_alive of a resident model (0 unloads it once idle). False if not resident. """

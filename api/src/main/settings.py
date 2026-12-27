@@ -90,15 +90,39 @@ def session_ttl() -> float:
         return DEFAULT_SESSION_TTL
 
 
-def max_session_kv_memory() -> int:
-    value = os.environ.get("GEMSTONE_MAX_SESSION_KV_MEMORY")
+def _memory_setting(name: str, default: int) -> int:
+    value = os.environ.get(name)
     if value is None or not value.strip():
-        return DEFAULT_MAX_SESSION_KV_MEMORY
+        return default
     from .registry import parse_bytes
     try:
         return max(0, parse_bytes(value))
     except ValueError:
-        return DEFAULT_MAX_SESSION_KV_MEMORY
+        return default
+
+
+def max_session_kv_memory() -> int:
+    return _memory_setting("GEMSTONE_MAX_SESSION_KV_MEMORY", DEFAULT_MAX_SESSION_KV_MEMORY)
+
+
+def prefix_kv_memory() -> int:
+    """
+    The most one engine keeps of prompts it has read, for the next request that begins the same (S1.12): an eighth of
+    the machine's memory, at most 2 GB, and on a phone at most 256 MB. 0 keeps nothing.
+    """
+    from .registry import device_memory, on_phone
+    most = 256_000_000 if on_phone() else 2_000_000_000
+    return _memory_setting("GEMSTONE_PREFIX_KV_MEMORY", min(most, (device_memory() or 8_000_000_000) // 8))
+
+
+def prefix_caches() -> int:
+    """ How many of them one engine keeps (GEMSTONE_PREFIX_CACHES): four, on a phone one. 0 keeps nothing. """
+    from .prefix_cache import MOST
+    from .registry import on_phone
+    try:
+        return max(0, int(os.environ.get("GEMSTONE_PREFIX_CACHES", "")))
+    except ValueError:
+        return 1 if on_phone() else MOST
 
 
 class SessionKVCache:
@@ -119,6 +143,14 @@ class SessionKVCache:
         if self.past_key_values is None:
             return 0
         return cache_length(self.past_key_values)
+
+    @property
+    def room(self) -> Optional[int]:
+        """ How many tokens fit `GEMSTONE_MAX_SESSION_KV_MEMORY`, or None before the first reply or without a limit. """
+        budget, held = max_session_kv_memory(), self.seq_length()
+        if budget <= 0 or not held or not self.memory_bytes:
+            return None
+        return budget * held // self.memory_bytes
 
     def clear(self) -> None:
         self.hf_id = None
@@ -213,6 +245,7 @@ class Session:
             self.last_used = clock()
             self.created = datetime.now()  # the time the conversation is told (S1.4)
             self.tool_call_caches: dict[str, str] = {}  # tool call id -> result (S1.6)
+            self.tool_result_views: dict[str, str] = {}  # tool call id -> what later prompts show of it (S1.6)
             self.kv_cache = SessionKVCache()  # per-session DynamicCache (S1.4, #211)
             with self.__lock:
                 self.__sessions[self.session_id] = self
@@ -231,6 +264,7 @@ class Session:
         for sid, session in expired:
             logger.info("Session %s EXPIRED after %.0f s idle", sid, ttl)
             session.tool_call_caches.clear()
+            session.tool_result_views.clear()
             kv = getattr(session, "kv_cache", None)
             if kv is not None:
                 kv.clear()
@@ -243,6 +277,7 @@ class Session:
         if session is None:
             raise ValueError(f"Session {session_id} not found")
         session.tool_call_caches.clear()
+        session.tool_result_views.clear()
         kv = getattr(session, "kv_cache", None)
         if kv is not None:
             kv.clear()

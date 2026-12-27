@@ -84,12 +84,13 @@ Clients then send `Authorization: Bearer <key>`. `GEMSTONE_ORIGINS` allows more 
 ```bash
 OLLAMA_HOST=http://127.0.0.1:23100 ollama run qwen3          # the ollama CLI and Ollama clients
 OPENAI_BASE_URL=http://127.0.0.1:23100/v1 OPENAI_API_KEY=x python my_script.py   # OpenAI SDKs
+ANTHROPIC_BASE_URL=http://127.0.0.1:23100 ANTHROPIC_AUTH_TOKEN=x claude --model qwen3   # Claude Code
 ```
 
 `qwen3`, `qwen3:latest` and `qwen3:0.6b` are the built-in model (fetched on first use); any Hugging Face
 model is pulled by its id, e.g. `ollama pull Org/Model`. Other Ollama library names (`llama3.2`) are not
 available. When `GEMSTONE_API_KEY` is set on the server, send it as the key: `OPENAI_API_KEY=<key>` for
-OpenAI SDKs, or an `Authorization: Bearer <key>` header for other clients (if your Ollama client cannot send
+OpenAI SDKs, `ANTHROPIC_AUTH_TOKEN=<key>` for Claude Code, or an `Authorization: Bearer <key>` header for other clients (if your Ollama client cannot send
 a header, use it on a loopback server without a key). `think: false` (Ollama) and `reasoning_effort: "none"`
 (OpenAI) switch Qwen3's reasoning off.
 

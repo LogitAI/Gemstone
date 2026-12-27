@@ -9,10 +9,11 @@ import re
 from re import finditer, DOTALL
 from typing import Generator, Optional, List, Dict, Union
 
-from ..engine import ModelBusy
+from ..engine import ModelBusy, PromptTooLong
 from .calls import FunctionCallResult
 from .history import ChatHistory
 from .profiles import Profile, profile_for
+from .results import show_results
 
 log = logging.getLogger("gemstone.harness")
 
@@ -110,6 +111,7 @@ class Harness:
         tools: Optional[List[Dict[str, str]]] = None,
         stream: bool = True,
         tool_call_caches: Optional[dict] = None,
+        tool_result_views: Optional[dict] = None,
         **kwargs
     ) -> Generator[str, None, None]:
         """ The reply to `user_prompt`, piece by piece.
@@ -121,11 +123,14 @@ class Harness:
             tools (Optional[List[Dict[str, str]]], optional): In place of the profile's. An empty list means none.
             stream (bool, optional): Stream. Defaults to True.
             tool_call_caches (dict, optional): The session's tool-result cache (call id -> result).
+            tool_result_views (dict, optional): What the session's prompts show of each stored result (`results.py`).
             **kwargs: Settings of the engine, in place of the model's sampling defaults. Prompts and answers are
                 logged at DEBUG (GEMSTONE_LOG_LEVEL=DEBUG).
         """
         if system_prompt is None:
             system_prompt = self.profile.instructions(chat_history, user_prompt, kwargs.get("chat_template_kwargs"))
+        if tool_result_views is None:
+            tool_result_views = {}  # for the rounds of this reply
 
         def adaptive_special_tag_buffering(outs, wait_tokens_for=6):
             """
@@ -187,6 +192,10 @@ class Harness:
                 stream=stream,
             )
             generation_kwargs.update(kwargs)
+            generation_kwargs["messages"] = show_results(
+                prompt, tool_call_caches, tool_result_views, self.model.runtime, tools=generation_kwargs["tools"],
+                answer=generation_kwargs.get("max_new_tokens") or 0, template_kwargs=kwargs.get("chat_template_kwargs"),
+                memory_room=getattr(kwargs.get("session_kv"), "room", None))
             outputs = self.parse_tool_calling(
                 split_special_tags(adaptive_special_tag_buffering(self.model.runtime(**generation_kwargs))),
                 chat_history=chat_history,
@@ -204,12 +213,9 @@ class Harness:
                                 function_called = True  # flag on
                             answer.append(word)
                             yield word
-                except ValueError as e:  # Over token limit error
-                    log.exception("Chat failed")
-                    if "token" in str(e) and "limit" in str(e):
-                        message = "\n\nERROR: Chat is unexpectedly terminated due to token limit. Please shorten your prompt or chat history."
-                    else:
-                        message = f"\n\nERROR: {type(e)} - Something went wrong while processing the chat. Please try again later.\n{e}"
+                except PromptTooLong as e:
+                    log.warning("Chat refused: %s", e)
+                    message = f"\n\nERROR: {e} Please shorten your message, or start a new chat."
                     answer.append(message)
                     yield message
                 except ModelBusy:

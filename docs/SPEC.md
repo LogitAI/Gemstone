@@ -38,7 +38,7 @@ with every change since. S1.11–S1.16 and S3.4 also record the maintainer's dec
   origin; `GEMSTONE_ORIGINS` (comma-separated, `*` allowed) adds more. A request without an `Origin`
   header always passes. A foreign Origin gets no CORS headers, a state-changing request from it is 403,
   and its WebSocket is refused before accept.
-- `GEMSTONE_API_KEY`, when set, requires `Authorization: Bearer <key>` on every HTTP route and on the
+- `GEMSTONE_API_KEY`, when set, requires `Authorization: Bearer <key>` (or `x-api-key: <key>`, S1.19) on every HTTP route and on the
   WebSocket (header or `?api_key=`), except the web assets (`/`, `/chat`, `/static`, `/webpack`,
   `/composeResources`), `HEAD /` and `GET /api/version`. When unset on a non-loopback bind, one
   start-up warning is logged; the server is never blocked (Ollama compatibility).
@@ -191,10 +191,28 @@ The tools:
   holds `tool_call_caches` (call id -> full result). The server stores every tool result there when
   the tool finishes; the client's history keeps only the `<cached_result:<call id>>` placeholder.
   `get_cache_data(tool_call_cache_id)` (default tool, `harness/tools/stored.py`) returns the cached result,
-  or `Cache '<id>' not found`, so a later turn answers from an earlier result without calling the
-  original tool again. The Qwen3 system prompt for replies without thinking tells the model to check the cache first. The cache
+  or `Cache '<id>' not found`. The Qwen3 system prompt for replies without thinking tells the model to
+  look at the earlier results first. The cache
   is passed to `Harness.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
   session closes. It lives in memory only and is not shared between sessions.
+- **What later prompts show of a result (#358, `harness/results.py`; the owner agreed to 1,024 tokens).**
+  Given only the placeholder, Qwen3-0.6B fetched the result in none of 12 talks. So the harness
+  puts the stored result in the place of its placeholder. This is the built-in harness only: the
+  public routes change no message (S1.12).
+  - In the turn of the call the model reads the whole result. Later, up to 1,024 tokens of the model's
+    tokenizer stand as they did, so the session's KV cache goes on past them; 512 on Android and iOS for
+    now, because of memory. A longer result shows its beginning, cut at the end of a line or a word, and
+    one line that names `get_cache_data` and the ID.
+  - When the prompt and its answer (`max_new_tokens`, or without a limit 1,024 tokens, at most a quarter
+    of the context) do not fit the context, results shrink to their first line, at most 40 tokens, and the
+    ID: the oldest first, those of the last two questions last, until a quarter of the context is free. So
+    the prompt is read again once in many turns. On Android and iOS the tokens that
+    `GEMSTONE_MAX_SESSION_KV_MEMORY` holds are a second limit. If all this is not enough, the talk is too long (S1.12).
+  - What was chosen for a result stays for the session, so a text that was sent never changes back.
+  - After a restart, or with an ID the session does not know, the placeholder stays.
+  - **Text from the web stays in the prompt longer.** A page that tries to give the model orders does so
+    in every later turn that shows it, not only in the turn that fetched it. It stands in the `tool` role
+    as before; nothing filters it.
 - Call ids are `call_<YYYYmmddHHMMSS>_<8 hex>`, unique even within one second (the former
   one-second-resolution id made same-second calls share an id and would have overwritten each
   other's cache entry). Session ids are unique too (S1.3), so sessions never share a cache.
@@ -206,9 +224,10 @@ The tools:
   condition variable, not a spin loop. `calculate` parses with `ast` (numbers, `+ - * / // **`,
   parentheses, `pi`, `e`, `abs round pow sqrt sin cos tan log log10 exp`), caps expressions at 1000
   characters and integer results at 100 000 bits, so `9**9**9**9` returns `Error: Result too large`
-  at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying.
+  at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying;
+  for a chat that is too long it says so and suggests a new one.
 - Code: `api/src/main/harness/`.
-  Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_robustness.py` (#113).
+  Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_results.py` (later prompts), `api/tests/test_tool_robustness.py` (#113).
 
 ### S1.7 Models: `implemented` · G5
 
@@ -266,7 +285,8 @@ Implemented (#65), `api/src/main/openai_api.py`:
   "offline" or that the download failed (#114). The
   extension `keep_alive` (as in Ollama, default 5 minutes) sets how long the model stays loaded.
 - `POST /v1/chat/completions` accepts `model`, `messages` (`system`, `user`, `assistant` with
-  optional `tool_calls`, `tool` with `tool_call_id`; content as a string or a list of text parts),
+  optional `tool_calls`, `tool` with `tool_call_id`; content as a string or a list of text parts; any
+  other part, an image for example, is a 400 that names the model and the reason),
   `tools`, `tool_choice` (`auto`, `none`, `required`, or one named function), `temperature`,
   `top_p`, `max_tokens` / `max_completion_tokens`, `seed`, `stop`, `stream` and
   `stream_options.include_usage`. The messages go to the model's engine as they are: the model's
@@ -279,7 +299,7 @@ Implemented (#65), `api/src/main/openai_api.py`:
   (`id` `call_<24 hex>`, `type: "function"`, `function.arguments` a JSON string); streaming sends
   each as one tool-call delta carrying the whole call. Tags split across engine chunks are
   recognised. `finish_reason` is `tool_calls` when any call was returned, else `length` when the
-  token limit was reached, else `stop`. With `tool_choice: "none"` the tools are not sent and no
+  token limit, or the end of the context, was reached, else `stop`. With `tool_choice: "none"` the tools are not sent and no
   output is parsed as a call. A block that is not valid JSON is returned as content.
 - `reasoning_effort` switches thinking: `none` or `minimal` passes `enable_thinking=False` to the
   chat template (Qwen3 then skips its reasoning), any other value passes `True`. The vLLM extension
@@ -297,7 +317,8 @@ Implemented (#65), `api/src/main/openai_api.py`:
 - A streaming client that disconnects stops its generation (the engine's `cancel` is set and its
   stream closed), as on the WebSocket (#35).
 - Errors use OpenAI's shape `{"error": {"message", "type", "param", "code"}}`: an unknown model is
-  HTTP 404 (`model_not_found`), a malformed request HTTP 400 (`invalid_request_error`), an
+  HTTP 404 (`model_not_found`), a malformed request HTTP 400 (`invalid_request_error`), a prompt that
+  leaves no room for an answer HTTP 400 (`context_length_exceeded`, before anything is generated, #357), an
   engine failure before streaming starts HTTP 500.
 
 Not yet: `n` > 1, `logprobs`, `response_format`, `/v1/completions`, `/v1/embeddings`.
@@ -337,7 +358,7 @@ Implemented (#84), `api/src/main/engine.py`:
   November weight format; `test_quantization.py`, including q8_0 under continuous batching, passes on
   torchnative 0.1.0b10 and 0.1.0b11 (runs 44828289290, 44877496387).
 - Calling it with chat messages streams the reply as text chunks. Temperature 0 is greedy and
-  equals `transformers` `generate`; `seed` makes sampling reproducible. Both paths sample with
+  equals `transformers` `generate` (for a prompt read in parts, S1.12: over the same parts); `seed` makes sampling reproducible. Both paths sample with
   the per-request sampler of S1.12 (on the exclusive path `generate` runs greedily and the sampler
   is its logits processor), so a seed gives the same tokens batched or exclusive, and no path seeds
   or draws from torch's process-wide RNG, which concurrent requests on other engines would share
@@ -385,6 +406,9 @@ Implemented (#84), `api/src/main/engine.py`:
   A prompt that already fills the cache, a request the batch cannot serve, and an engine without
   batching still get the whole context, on the exclusive path. An explicit `max_new_tokens` larger
   than the cache stays exclusive: nothing is capped silently.
+- **The context is the end.** A prompt that leaves no room for an answer raises `PromptTooLong`, with a
+  limit or without. A limit larger than the room the prompt leaves ends at that room, and the caller
+  learns the limit in force (`settled`), so that the APIs answer `length` (#357).
 - A request waits at most `queue_timeout` for the model (`Engine(queue_timeout=)`, else
   `GEMSTONE_QUEUE_TIMEOUT` in seconds or as a duration such as `5m`, default 300 s, 0 or negative
   for no limit): an exclusive request behind running batched ones or another exclusive one, and a
@@ -482,7 +506,36 @@ Implemented (#63), `api/src/main/engine.py`:
 - No CUDA graphs, CUDA streams, async batching or `torch.compile` are used (all turned off in the
   `ContinuousBatchingConfig`), so the same code is meant to run on torchnative.
 
-Tests: `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
+**What an earlier request already read (#358).** A harness sends its whole sequence again with every
+request. An answer never depends on earlier requests; the time it takes may.
+
+- On the exclusive path a prompt of more than 512 tokens is read in parts of 512, whether or not
+  an earlier one is there, and the KV cache stays in the engine afterwards (`api/src/main/prefix_cache.py`).
+  The next request whose tokens begin the same goes on from the end of the last part that is equal.
+  Every part is computed with the same tokens together as from an empty cache, so the answer is the
+  same bit for bit. The tokens of an answer were computed one by one, so they are read again.
+- Only tokens are compared: serving does not know which harness sent them. Clients need no setting.
+- **Only between requests with the same API key** (its SHA-256 is compared, the key is not kept).
+  Otherwise a client could tell from the time what another one had sent. Requests without a key
+  share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
+- The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
+  which nothing may be kept is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
+  PyTorch, or a model that is not compiled yet).
+- An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
+  them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
+  nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
+- On a phone: one cache, at most 256 MB, none while less than 1 GB is available (this number: agent proposal,
+  not confirmed), and all are dropped when the system reports low memory, also while a model answers.
+- A client that leaves while its prompt is read stops it at the end of the part.
+- Not covered: a request the batch serves (the prompt and its token limit fit the paged cache of 8192
+  tokens), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
+- Reading in parts can change the last bits, and so an answer, against versions before this one.
+  Measured on a Mac mini (M1, 4 threads, torchnative after 0.1.0b12, Qwen3-0.6B in `q8_0`, compiled): 24 tokens'
+  logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
+  longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
+  talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
+
+Tests: `api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run
@@ -521,9 +574,9 @@ Unverified:
   (run 48651201501, `pytest-macos-315t`: 558 passed).
 - torchnative: `test_batching.py` passes on torchnative 0.1.0b10, 0.1.0b11 and 0.1.0b12 (runs 44828289290,
   44877496387, 48662241626); throughput against upstream PyTorch is recorded in [`serving/engine.md`](serving/engine.md) §7.1 and #74.
-- Prefix sharing in continuous batching (`allow_block_sharing`) stays off, so that stateless
-  server requests (OpenAI S1.10, Ollama S1.15) never depend on earlier requests and keep the
-  reproducibility guarantees of S1.11 and S1.12. The chat app's stateful WebSocket sessions reuse
+- Prefix sharing in continuous batching (`allow_block_sharing`) stays off: its blocks may come from
+  another grouping of tokens, so an answer could depend on earlier requests. What the exclusive path
+  reuses instead is described above. The chat app's stateful WebSocket sessions reuse
   their own prefix KV through a per-session `DynamicCache` on the exclusive `generate` path instead
   (S1.4, #211; [`serving/prefix-reuse.md`](serving/prefix-reuse.md)).
 
@@ -712,8 +765,10 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
   download a catalogue model that is not in the cache (`qwen3` and the Ollama names that map to it),
   as the app and the OpenAI API do, so `ollama run qwen3` works on a fresh install. Any other model
   that is not pulled stays a 404; an offline or failed download is a 503 (#114).
-- **Chat.** `messages` (`role`, `content`, `tool_calls`, `tool_name`); `images` are dropped (no
-  vision support). `tools` go to the chat template; a `<tool_call>{json}</tool_call>` block the
+- **Chat.** `messages` (`role`, `content`, `tool_calls`, `tool_name`); a
+  message with `images` is a 400 that names the model and the reason (text only). `thinking` of an
+  earlier message goes to the chat template as `reasoning_content`; the template decides whether the
+  model reads it. `tools` go to the chat template; a `<tool_call>{json}</tool_call>` block the
   model emits becomes `message.tool_calls: [{function: {name, arguments}}]` and is never executed
   (pass-through, S1.10). A block that is not valid JSON stays in the content as text.
 - **Thinking (#118).** `think: false` passes `enable_thinking=False` to the chat template, so a
@@ -732,8 +787,15 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
   (`done_reason: "load"`), or with `keep_alive: 0` unloads it (`"unload"`).
 - **Generate.** `prompt` and `system` become a system and a user message through the chat
   template. `raw: true` is refused (400): the engine always applies the chat template.
-  `suffix`, `template`, `context`, `images` and `format` are ignored.
-- **Final fields.** `done_reason` is `stop`, or `length` when `eval_count` reaches `num_predict`.
+  `suffix`, `template`, `context` and `format` are ignored; `images` are a 400, as in a chat.
+- **Too long is an error, which differs from Ollama (#357).** A prompt that leaves no room for an
+  answer in the model's context is a 400 before anything is generated, also for `"stream": true`.
+  Ollama drops old messages without a word unless `truncate: false` is sent. Gemstone does so only
+  for a client that sends `truncate: true` itself: the oldest messages go until the prompt fits, the
+  system messages and the last message stay, and when those alone are too long it is a 400 too.
+  Nothing of a sequence is cut in silence, because a harness builds it (`INTENT.md` 4.1).
+- **Final fields.** `done_reason` is `stop`, or `length` when `eval_count` reaches the limit in force:
+  `num_predict`, or the room the prompt leaves in the context or the KV cache (S1.12) when that is smaller.
   `prompt_eval_count` is the templated prompt's token count; `eval_count` re-tokenises the
   generated text (it can differ from the generated token count by a token or two, and excludes the
   end-of-sequence token). Durations are wall-clock nanoseconds: `load_duration` is the load done
@@ -969,6 +1031,55 @@ Tests: `api/tests/test_speculative.py`, `api/tests/test_dflash.py`, `api/tests/t
 `api/tests/test_hand_over.py`.
 
 ---
+
+### S1.19 Anthropic-compatible API: `partial` · G5
+
+`POST /v1/messages` (#358, `api/src/main/messages_api.py`) lets Claude Code and other clients of Anthropic's
+Messages API use a local model. The subset is the one Ollama has served since 0.14.0. It is serving only
+(S1.6): the client's system prompt, tools and history reach the chat template as they are, no tool runs here,
+and the built-in harness is not involved.
+
+    ANTHROPIC_BASE_URL=http://127.0.0.1:23100 ANTHROPIC_AUTH_TOKEN=<key, or any word> claude --model qwen3
+
+- **Request.** `model`, `max_tokens` (needed), `messages`, `system` (string or text blocks), `tools`, `thinking`,
+  `temperature`, `top_p`, `top_k`, `stop_sequences`, `stream`, and Ollama's `keep_alive`. Fields the model has no use
+  for (`metadata`, `cache_control`, `output_config`, `context_management`) are accepted and have no effect.
+  - Text blocks beside each other are joined as they are. Blocks keep their order: a `tool_result` is a `tool`
+    message, a `tool_use` a call of the assistant, `thinking` its `reasoning_content` for the template.
+  - `thinking`: `disabled` switches it off, `enabled` and `adaptive` on; left out, the template's default holds
+    (Qwen3 thinks). A thinking budget is not kept.
+  - A tool with `defer_loading` stays out of the prompt until the talk has a `tool_reference` to it or a call of it.
+    The reference then stands for the tool's definition.
+- **Refused with 400 and the reason**, never left out in silence: images, documents and other blocks a text model
+  cannot read, `redacted_thinking`, tools that run on Anthropic's servers, and a `tool_choice` other than `auto`
+  and `none`, since nothing here can force a call.
+- **Reply.** `text`, `thinking` (with an empty `signature`) and `tool_use` blocks. `stop_reason` is `tool_use`,
+  `max_tokens`, `model_context_window_exceeded` when the context ended the answer before `max_tokens`,
+  `stop_sequence`, or `end_turn`. A stream sends `message_start`, `content_block_start`, `content_block_delta`,
+  `content_block_stop`, `message_delta` and `message_stop`; a call comes whole, in one delta. While nothing else can
+  be sent, for example because a long prompt is read, a `ping` goes out every 10 seconds.
+- **Errors** have Anthropic's shape, `{"type": "error", "error": {"type", "message"}, "request_id"}`. A prompt that is too
+  long is a 400 with `prompt is too long: <n> tokens > <m> maximum`, by which Claude Code shortens its history. A
+  server that is busy is a 503 `overloaded_error`, which clients repeat. A model that is not here and cannot be
+  downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
+- The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
+- **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
+  model writes JSON (Qwen3) or tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5). The text says which; for tags the
+  tool's schema says which values are not text. A block that is neither is returned as text.
+- **Prefix reuse with Claude Code.** Its first system block can carry a line `x-anthropic-billing-header`. If that line
+  differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
+  remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.
+
+Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
+
+Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
+behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `q8_0`
+(Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
+requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
+JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
+later ones 24 to 71 s: the 2 GB of kept prompts hold 8,700 of the 12,160 tokens.
+
+Tests: `api/tests/test_messages_api.py` (a scripted engine).
 
 ## 2. Client (`app/`)
 

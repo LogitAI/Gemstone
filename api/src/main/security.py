@@ -6,6 +6,7 @@ Everything reads `os.environ` per request, so the settings can change without a 
 """
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
+import hashlib
 import hmac
 import ipaddress
 import logging
@@ -130,7 +131,14 @@ def _is_health(method: str, path: str) -> bool:
 def _bearer(headers) -> str:
     value = headers.get("authorization", "")
     scheme, _, token = value.partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    if scheme.lower() == "bearer":
+        return token.strip()
+    return headers.get("x-api-key", "").strip()  # where clients of Anthropic's API put it
+
+
+def owner_of(headers) -> str:
+    """ Stands for the key a client sent, without being it: requests share what was read before only with their own key's. """
+    return hashlib.sha256(_bearer(headers).encode()).hexdigest()
 
 
 def key_ok(given: str, env=None) -> bool:

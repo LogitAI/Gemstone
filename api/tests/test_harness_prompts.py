@@ -35,7 +35,7 @@ TALKS = {
     "without thinking": (QWEN, [("Hi /no_think", [["Hello"]]), ("Again /think", [["Yes"]])]),
     "a tool, and its result again": (QWEN, [
         ("6 times 7?", [call("calculate", expression="6*7"), ["42"]]),
-        ("And before?", ["cached", ["Still 42"]]),
+        ("And before?", [["Still 42"]]),
     ]),
     "two rounds, two calls at once": (QWEN, [
         ("Both", [call("calculate", expression="1+1") + call("calculate", expression="2+2"),
@@ -54,12 +54,9 @@ class Scripted(FakeEngine):
     given: list
 
     def __call__(self, messages, tools=None, **kwargs):
-        kept = {k: v for k, v in kwargs.items() if k not in ("cancel", "session_kv")}
+        kept = {k: v for k, v in kwargs.items() if k not in ("cancel", "session_kv", "settled", "prefix_owner")}
         self.given.append(copy.deepcopy(dict(messages=messages, tools=tools, session_kv=kwargs.get("session_kv") is not None, **kept)))
         reply = self.script.pop(0)
-        if reply == "cached":
-            [earlier] = re.findall(r"<cached_result:([^>]+)>", json.dumps(messages))[-1:]
-            reply = call("get_cache_data", tool_call_cache_id=earlier)
         yield from reply
 
 
