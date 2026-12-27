@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.*
@@ -26,6 +27,7 @@ import gemstone.framework.ui.compose.theme.SuiteFontFamily
 /**
  * Block-level Markdown constructs rendered in assistant replies (SPEC S2.3, #204).
  */
+@Immutable
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class ListItem(val ordered: Boolean, val marker: String, val text: String) : MarkdownBlock
@@ -59,10 +61,14 @@ private fun isTableSeparatorLine(line: String): Boolean {
  * Parse a full or partially streamed Markdown reply into block-level constructs.
  * Unclosed code fences or incomplete table rows are tolerated so streaming never fails.
  */
-fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
+fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> = parseMarkdownBlocks(markdown, null)
+
+/** With [starts], adds to it the number of the line each block begins in. */
+private fun parseMarkdownBlocks(markdown: String, starts: MutableList<Int>?): List<MarkdownBlock> {
     if (markdown.isEmpty()) return emptyList()
     val lines = markdown.split("\n")
     val blocks = mutableListOf<MarkdownBlock>()
+    var start = 0  // the line the block being read begins in
     val paragraphLines = mutableListOf<String>()
 
     fun flushParagraph() {
@@ -70,6 +76,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
             val text = paragraphLines.joinToString("\n").trimEnd()
             if (text.isNotEmpty()) {
                 blocks.add(MarkdownBlock.Paragraph(text))
+                starts?.add(start)
             }
             paragraphLines.clear()
         }
@@ -82,6 +89,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
 
         if (trimmed.startsWith("```")) {
             flushParagraph()
+            starts?.add(i)
             val lang = trimmed.removePrefix("```").trim()
             val codeLines = mutableListOf<String>()
             i++
@@ -98,6 +106,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
 
         if (isTableLine(line)) {
             flushParagraph()
+            starts?.add(i)
             val tableLines = mutableListOf<String>()
             while (i < lines.size && (isTableLine(lines[i]) || lines[i].trim().startsWith("|"))) {
                 tableLines.add(lines[i])
@@ -115,6 +124,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         val headingMatch = headingRegex.matchEntire(line.trimEnd())
         if (headingMatch != null) {
             flushParagraph()
+            starts?.add(i)
             val level = headingMatch.groupValues[1].length
             val text = headingMatch.groupValues[2].trim()
             blocks.add(MarkdownBlock.Heading(level = level, text = text))
@@ -125,6 +135,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         val unorderedMatch = unorderedListRegex.matchEntire(line)
         if (unorderedMatch != null) {
             flushParagraph()
+            starts?.add(i)
             blocks.add(MarkdownBlock.ListItem(ordered = false, marker = "•", text = unorderedMatch.groupValues[1]))
             i++
             continue
@@ -133,6 +144,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         val orderedMatch = orderedListRegex.matchEntire(line)
         if (orderedMatch != null) {
             flushParagraph()
+            starts?.add(i)
             blocks.add(
                 MarkdownBlock.ListItem(
                     ordered = true,
@@ -147,12 +159,42 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         if (line.isBlank()) {
             flushParagraph()
         } else {
+            if (paragraphLines.isEmpty()) start = i
             paragraphLines.add(line)
         }
         i++
     }
     flushParagraph()
     return blocks
+}
+
+/**
+ * [parseMarkdownBlocks] for a reply that grows: the blocks that no further text can change are kept, and only
+ * what follows them is parsed again.
+ */
+class GrowingMarkdown {
+    private var done = ""  // the text of [kept]
+    private var kept = emptyList<MarkdownBlock>()
+
+    fun parse(markdown: String): List<MarkdownBlock> {
+        if (!markdown.startsWith(done)) {  // another text, not the same one grown
+            done = ""
+            kept = emptyList()
+        }
+        // A line can still become another kind of block until it ends, and the last block of the lines that did
+        // end can still grow. The blocks before that one stay as they are.
+        val rest = markdown.substring(done.length)
+        val ended = rest.substring(0, rest.lastIndexOf('\n') + 1)
+        val starts = mutableListOf<Int>()
+        val blocks = parseMarkdownBlocks(ended, starts)
+        if (blocks.size > 1) {
+            var end = 0
+            repeat(starts.last()) { end = ended.indexOf('\n', end) + 1 }
+            kept = kept + blocks.dropLast(1)
+            done += ended.substring(0, end)
+        }
+        return kept + parseMarkdownBlocks(markdown.substring(done.length))
+    }
 }
 
 private val inlineTokenRegex = Regex(
@@ -290,96 +332,100 @@ fun MarkdownBlocksView(
     textColor: Color = MaterialTheme.colorScheme.primary,
     trailingCursor: String? = null
 ) {
-    val fontFamily = SuiteFontFamily
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEachIndexed { index, block ->
-            val isLast = index == blocks.lastIndex
-            val suffix = if (isLast && trailingCursor != null) trailingCursor else ""
-            when (block) {
-                is MarkdownBlock.Heading -> {
-                    val fontSize = when (block.level) {
-                        1 -> 22.sp
-                        2 -> 19.sp
-                        3 -> 17.sp
-                        else -> 16.sp
-                    }
-                    val styled = buildAnnotatedString {
-                        parseInlineMarkdownInto(this, block.text.ifEmpty { "#".repeat(block.level) })
-                        if (suffix.isNotEmpty()) append(suffix)
-                    }
-                    Text(
-                        text = styled,
-                        fontFamily = fontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = fontSize,
-                        color = textColor,
-                        lineHeight = (fontSize.value + 6f).sp
-                    )
-                }
-                is MarkdownBlock.ListItem -> {
-                    val styled = buildAnnotatedString {
-                        pushStyle(SpanStyle(fontWeight = FontWeight.Medium))
-                        append("${block.marker} ")
-                        pop()
-                        parseInlineMarkdownInto(this, block.text)
-                        if (suffix.isNotEmpty()) append(suffix)
-                    }
-                    Text(
-                        text = styled,
-                        fontFamily = fontFamily,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 15.sp,
-                        color = textColor,
-                        lineHeight = 22.sp,
-                        modifier = Modifier.padding(start = 6.dp)
-                    )
-                }
-                is MarkdownBlock.CodeBlock -> {
-                    Surface(
-                        color = Color(0xFFF1F1F1),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            if (block.language.isNotEmpty()) {
-                                Text(
-                                    text = block.language,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.Gray,
-                                    modifier = Modifier.padding(bottom = 4.dp)
-                                )
-                            }
-                            Text(
-                                text = block.code + suffix,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                color = textColor,
-                                lineHeight = 19.sp,
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
-                            )
-                        }
-                    }
-                }
-                is MarkdownBlock.Table -> {
-                    MarkdownTableView(block, textColor = textColor, fontFamily = fontFamily)
-                }
-                is MarkdownBlock.Paragraph -> {
-                    val styled = buildAnnotatedString {
-                        parseInlineMarkdownInto(this, block.text)
-                        if (suffix.isNotEmpty()) append(suffix)
+            MarkdownBlockView(block, textColor, suffix = if (index == blocks.lastIndex) trailingCursor.orEmpty() else "")
+        }
+    }
+}
+
+/** One block; Compose skips it while the block is the same, so a growing reply draws only its end anew. */
+@Composable
+private fun MarkdownBlockView(block: MarkdownBlock, textColor: Color, suffix: String) {
+    val fontFamily = SuiteFontFamily
+    when (block) {
+        is MarkdownBlock.Heading -> {
+            val fontSize = when (block.level) {
+                1 -> 22.sp
+                2 -> 19.sp
+                3 -> 17.sp
+                else -> 16.sp
+            }
+            val styled = buildAnnotatedString {
+                parseInlineMarkdownInto(this, block.text.ifEmpty { "#".repeat(block.level) })
+                if (suffix.isNotEmpty()) append(suffix)
+            }
+            Text(
+                text = styled,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = fontSize,
+                color = textColor,
+                lineHeight = (fontSize.value + 6f).sp
+            )
+        }
+        is MarkdownBlock.ListItem -> {
+            val styled = buildAnnotatedString {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Medium))
+                append("${block.marker} ")
+                pop()
+                parseInlineMarkdownInto(this, block.text)
+                if (suffix.isNotEmpty()) append(suffix)
+            }
+            Text(
+                text = styled,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.Light,
+                fontSize = 15.sp,
+                color = textColor,
+                lineHeight = 22.sp,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+        is MarkdownBlock.CodeBlock -> {
+            Surface(
+                color = Color(0xFFF1F1F1),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    if (block.language.isNotEmpty()) {
+                        Text(
+                            text = block.language,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
                     }
                     Text(
-                        text = styled,
-                        fontFamily = fontFamily,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 15.sp,
+                        text = block.code + suffix,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
                         color = textColor,
-                        lineHeight = 22.sp
+                        lineHeight = 19.sp,
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
                     )
                 }
             }
+        }
+        is MarkdownBlock.Table -> {
+            MarkdownTableView(block, textColor = textColor, fontFamily = fontFamily)
+        }
+        is MarkdownBlock.Paragraph -> {
+            val styled = buildAnnotatedString {
+                parseInlineMarkdownInto(this, block.text)
+                if (suffix.isNotEmpty()) append(suffix)
+            }
+            Text(
+                text = styled,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.Light,
+                fontSize = 15.sp,
+                color = textColor,
+                lineHeight = 22.sp
+            )
         }
     }
 }

@@ -485,7 +485,8 @@ fun ChatGPTStyleStreaming(
     message: String,
     isStreaming: Boolean = false
 ) {
-    val blocks = remember(message) { parseMarkdownBlocks(message) }
+    val markdown = remember { GrowingMarkdown() }
+    val blocks = remember(message) { markdown.parse(message) }
     MarkdownBlocksView(
         blocks = blocks,
         textColor = MaterialTheme.colorScheme.primary,
@@ -515,7 +516,8 @@ fun StreamingMarkdownText(
         }
     }
 
-    val blocks = remember(text) { parseMarkdownBlocks(text) }
+    val markdown = remember { GrowingMarkdown() }
+    val blocks = remember(text) { markdown.parse(text) }
     val cursor = when {
         !isStreaming -> null
         cursorVisible -> "●"

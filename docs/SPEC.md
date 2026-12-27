@@ -1003,7 +1003,9 @@ Code: `app/build.gradle.kts`, `app/src/iosMain/swift/iosApp.xcodeproj/project.pb
   lists, links (`[label](url)` with a clickable `LinkAnnotation.Url`), inline styles (`**bold**`,
   `*italic*`, `` `code` ``), fenced code blocks (`` ``` ``) and pipe tables (`| col |`). A streamed
   reply that ends mid-construct (an unclosed inline marker, link, code fence or table row) renders
-  its text without errors. Test: `app/src/commonTest/.../ui/compose/screen/chat/MarkdownParserTest.kt`.
+  its text without errors. While a reply grows, only the block at its end is parsed and drawn again
+  (`GrowingMarkdown`); the result is that of parsing the whole. Test:
+  `app/src/commonTest/.../ui/compose/screen/chat/MarkdownParserTest.kt`.
 - Shows the model's reasoning as a collapsible block with elapsed seconds.
 - The text of a prompt, a reply and the reasoning can be selected and copied (#202): with the mouse
   on desktop and web, with a long press on Android and iOS. Styled Markdown copies as its text,

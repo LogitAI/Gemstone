@@ -8,6 +8,7 @@ import androidx.compose.ui.text.font.FontWeight
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 
@@ -103,5 +104,32 @@ class MarkdownParserTest {
             val rendered = buildAnnotatedStringFromMarkdown(partial)
             assertTrue(rendered.text.isNotEmpty(), "expected rendered text for: $partial")
         }
+    }
+
+    @Test
+    fun aGrowingReplyIsParsedLikeAWholeOne() {
+        val reply = "Intro line\n#tag, no heading\n# Heading\n\ntwo\nlines  \n- item\n  - nested\n1. one\n10 no item\n" +
+            "| a | b |\n|---|---|\n| 1 | 2 |\nafter\n```kotlin\n# not a heading\n\n| x | y |\n```\n\n\n**end** `code`\n" +
+            "```\nnever closed\n- still code"
+        for (step in listOf(1, 3, 7, 40)) {
+            val growing = GrowingMarkdown()
+            for (end in (0..reply.length step step) + reply.length) {
+                val text = reply.take(end)
+                assertEquals(parseMarkdownBlocks(text), growing.parse(text), "step $step, text: $text")
+            }
+            // Text that is not the old one grown: shorter, or another reply
+            assertEquals(parseMarkdownBlocks(reply.dropLast(30)), growing.parse(reply.dropLast(30)))
+            assertEquals(parseMarkdownBlocks("- new\n\nreply"), growing.parse("- new\n\nreply"))
+        }
+    }
+
+    @Test
+    fun theBlocksBeforeTheGrowingOneAreKept() {
+        val growing = GrowingMarkdown()
+        val before = growing.parse("# Title\n\nFirst\n\nSecond\n\nThi")
+        val after = growing.parse("# Title\n\nFirst\n\nSecond\n\nThird")
+        assertSame(before[0], after[0])
+        assertSame(before[1], after[1])
+        assertEquals(MarkdownBlock.Paragraph("Third"), after.last())
     }
 }
