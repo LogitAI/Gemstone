@@ -131,6 +131,7 @@ class Engine:
 
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
+    _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
 
     def __init__(
@@ -245,6 +246,7 @@ class Engine:
 
         phases.mark("batching")
         if compiled and str(device) == "cpu":
+            self._graphs_were_kept = graphs_dir is not None and os.path.isdir(graphs_dir) and bool(os.listdir(graphs_dir))
             self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model, graphs_dir)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
@@ -417,9 +419,27 @@ class Engine:
         if timed is not None:
             chunks = timed(chunks, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
         fast = self._compiled
+        self._wait_for_kept_graphs(cancel)
         # The compile rests while a request runs, a batched one too: they would share the cores.
         with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
             yield from chunks
+
+    def _wait_for_kept_graphs(self, cancel=None, most: float = 20.0) -> None:
+        """
+        Let the graphs of an earlier start be read before a reply. A reply that starts without them runs uncompiled
+        to its end, at about half the speed on a phone. A compile takes minutes and is not waited for: neither the first
+        one, nor the one that follows when the kept graphs do not hold.
+        """
+        if self._compiled is None or not self._graphs_were_kept:
+            return
+        compiled, until = self._compiled.torchnative_compile, time.monotonic() + most
+        background = compiled["background"]
+        while not background.wait(0.05):
+            if cancel is not None and cancel.is_set():
+                return
+            if background.error is not None or compiled["engine"].stats["translate"] > 0 or time.monotonic() > until:
+                break
+        self._graphs_were_kept = False  # one wait for each load
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,

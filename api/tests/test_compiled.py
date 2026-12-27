@@ -178,14 +178,18 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
         engine.close()
 
 
-def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
+def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
     """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights). """
     import inspect
 
     import torch
     from api.src.main.engine import Engine
 
-    from .test_gemma4_assistant import make_drafter, make_target
+    from .test_gemma4_assistant import SHAPE, make_drafter, make_target
+
+    # torchnative makes a drafter's graphs from 5 to 13 tokens held, below the window and above it. The window of
+    # those tests, 8, lies among them, and then the graph below it is not seen again. Real ones have 512 and more.
+    monkeypatch.setitem(SHAPE, "sliding_window", 32)
 
     try:
         from torchnative.compile import in_background
@@ -202,6 +206,9 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
             with _Uncompiled(engine):
                 want = want or _reply(engine, list(ASK), **GREEDY)
             compiled = engine._compiled.torchnative_compile
+            if load == 2:  # at once: the reply waits for the graphs, and takes them
+                assert _reply(engine, list(ASK), **GREEDY) == want
+                assert compiled["background"].ready and compiled["engine"].stats["hit"] > 0
             assert compiled["background"].wait(300), compiled["background"].error
             assert len(list(graphs.iterdir())) == 1
             assert (compiled["engine"].stats["translate"] == 0) == (load == 2)
@@ -209,6 +216,41 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
                 assert _reply(engine, list(ASK), draft=draft, **GREEDY) == want
         finally:
             engine.close()
+
+
+@pytest.mark.parametrize("ends", ["ready", "compiles", "failed", "cancelled", "too long"])
+def test_a_reply_waits_for_kept_graphs_and_for_nothing_else(ends):
+    import threading
+    import time
+    from api.src.main.engine import Engine
+
+    looked, cancel = [], threading.Event()
+
+    class Background:
+        ready, error = False, None
+
+        def wait(self, timeout):
+            looked.append(timeout)
+            if len(looked) == 3:
+                self.ready = ends == "ready"
+                self.error = ValueError() if ends == "failed" else None
+                stats["translate"] = int(ends == "compiles")
+                if ends == "cancelled":
+                    cancel.set()
+            time.sleep(0.001)
+            return self.ready
+
+    stats, engine = {"translate": 0}, Engine.__new__(Engine)
+    engine._compiled = SimpleNamespace(torchnative_compile={"background": Background(), "engine": SimpleNamespace(stats=stats)})
+    engine._wait_for_kept_graphs(cancel)
+    assert not looked, "nothing was kept, so the graphs come from a compile"
+    engine._graphs_were_kept = True
+    engine._wait_for_kept_graphs(cancel, most=0.1 if ends == "too long" else 60)
+    assert len(looked) == 3 or ends == "too long" and len(looked) > 3
+    looked.clear()
+    cancel.clear()
+    engine._wait_for_kept_graphs(cancel, most=0)
+    assert bool(looked) == (ends == "cancelled"), "one wait for each load"
 
 
 def test_what_a_window_dropped_is_not_rewound_to(engine):
