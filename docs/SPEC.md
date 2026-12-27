@@ -462,6 +462,8 @@ speed counts most. When a second one comes that the batch can serve, both go on 
   first one's reply. Of two that come together one runs alone, and hands over at once.
 - What was sent never changes: the batch goes on after the first one's tokens. It reads the prompt and those
   tokens again, so the first one pauses for that long.
+- The batch reads one prompt after the other. When a request moves in, the shorter of the two is read first: a short
+  question does not wait until the long prompt before it was read again. The long one waits for the short one then.
 - **A greedy or seeded answer may differ when somebody else asks at the same time.** Both ways compute the same numbers
   with other roundings. In float32 the tests get equal answers; with `q8_0` the texts of Qwen3-0.6B differed. An
   answer still never depends on earlier requests.
@@ -469,8 +471,9 @@ speed counts most. When a second one comes that the batch can serve, both go on 
 - `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).
 - Measured once each (Mac mini M1, 4 threads, torchnative 0.1.0b13 candidate, Qwen3-0.6B `q8_0`, compiled), alone first
   against always in the batch. One request with a short prompt: 37 against 26 tokens/s. A second one in the middle of
-  the answer: its first token after 0.30 s against 0.09 s, and the first one paused for 0.2 s. A second one while a
-  prompt of about 2,500 tokens is read: its first token after 8.4 s against 6.5 s; in both cases the batch reads the long prompt first.
+  the answer: its first token after 0.35 s against 0.11 s, and the first one paused for 0.3 s. A short second one while a
+  prompt of about 2,500 tokens is read: its first token after 1.2 s against 6.6 s, and that of the long one after 10.4 s
+  against 7.6 s. A second one that is longer than the first still waits until the first was read again.
 
 Implemented (#63), `api/src/main/engine.py`:
 
@@ -1087,11 +1090,11 @@ and the built-in harness is not involved.
 Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
-behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `q8_0`
+behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `bfloat16`
 (Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
 requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
 JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
-later ones 24 to 71 s: the 2 GB of kept prompts hold 8,700 of the 12,160 tokens.
+later ones 24 to 71 s.
 
 Tests: `api/tests/test_messages_api.py` (a scripted engine).
 
