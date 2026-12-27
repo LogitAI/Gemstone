@@ -1090,7 +1090,11 @@ files that were complete stay for a later pull, and the one that was not starts 
 **Downloading a chat model (#328).** The button next to the title "Models" shows a field for a model name (a Hugging Face
 id or a catalogue name). Checking it shows the size of the download and the free space where the models are stored; only
 then a button downloads it. A model that does not fit gets a text with both numbers and no button, and one that is there is
-said to be. Progress and cancelling work as for the helper model. Below, each downloaded model has a button to
+said to be. Progress and cancelling work as for the helper model. Above, the models the
+app proposes (`registry.OFFERS`; `GET /api/offers`, `inapp.offers()`), today Gemma 4 E4B in Google's checkpoint for mobile
+devices: a button with the size of the download and the memory it needs, which only fills in and checks the name. Where the
+device that would run it has less memory there is a text instead. It is never the default, no first use downloads it, and it goes
+from the list when it is there. On phones its drafter is neither offered nor used (leader, 2026-12-27). Below, each downloaded model has a button to
 remove it, which asks first; a derived model is not listed there. An update of a downloaded model is not offered: remove
 it and download it again. Code: `ModelManagement.kt`, `DownloadPlan` in `ModelCatalog.kt`. Test: `ModelManagementTest`.
 

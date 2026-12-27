@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -93,6 +94,25 @@ data class DownloadPlan(val id: String, val size: Long, val downloadSize: Long, 
             fun text(key: String) = fields.getValue(key).jsonPrimitive.content
             return DownloadPlan(text("model"), text("size").toLong(), text("download_size").toLong(),
                 text("free_space").toLong(), text("downloaded").toBoolean())
+        }
+    }
+}
+
+
+/**
+ * A chat model the app proposes for a download (SPEC S2.5): [downloadSize] and the least [memory] of a device for it,
+ * in bytes, and whether the device or server that would run it has [enoughMemory].
+ */
+data class ModelOffer(
+    val id: String, val name: String, val description: String,
+    val downloadSize: Long, val memory: Long, val enoughMemory: Boolean,
+) {
+    companion object {
+        /** Parses the answer of `GET /api/offers` and `inapp.offers`. Throws on invalid JSON. */
+        fun parse(body: String): List<ModelOffer> = Json.parseToJsonElement(body).jsonArray.map { element ->
+            fun text(key: String) = element.jsonObject.getValue(key).jsonPrimitive.content
+            ModelOffer(text("hf_id"), text("model_name"), text("model_description"), text("download_size").toLong(),
+                text("memory").toLong(), text("enough_memory").toBoolean())
         }
     }
 }

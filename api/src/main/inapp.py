@@ -133,6 +133,11 @@ def models(registry=None) -> List[dict]:
     return listed
 
 
+def offers(registry=None) -> List[dict]:
+    """ The models the app proposes for a download, as `GET /api/offers` gives them (SPEC S2.5). """
+    return _registry(registry).offers()
+
+
 def pull(model_id: str, registry=None) -> str:
     """
     Download `model_id` (a Hugging Face id or a catalogue name) into the registry's store, the

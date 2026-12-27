@@ -11,6 +11,7 @@ import gemstone.framework.network.ModelCatalog
 import gemstone.framework.network.ModelCheck
 import gemstone.framework.network.ModelDownload
 import gemstone.framework.network.ModelInfo
+import gemstone.framework.network.ModelOffer
 import gemstone.framework.network.http.ModelsApi
 import gemstone.framework.network.ChatTransport
 import gemstone.framework.network.ChatTransports
@@ -86,6 +87,9 @@ object AIModelViewModel {
     var modelCheck by mutableStateOf<ModelCheck?>(null)
         private set
     private var checkJob: Job? = null
+    /** The models to propose for a download (SPEC S2.5); read when the part to manage models is opened. */
+    var modelOffers by mutableStateOf(listOf<ModelOffer>())
+        private set
 
     /** What to offer for the assistant model of the selected model, or null (SPEC S2.5). */
     val assistantStatus: AssistantStatus?
@@ -100,6 +104,20 @@ object AIModelViewModel {
 
     fun toggleModelManagement() {
         managingModels = !managingModels
+        if (managingModels) ChatViewModel.runBlocking { refreshOffers() }
+    }
+
+    private suspend fun refreshOffers() {
+        val transport = ChatTransports.active
+        val result = if (transport is InAppChatTransport) runCatching { transport.offers() } else modelsApi.offers()
+        modelOffers = result.getOrDefault(emptyList())
+    }
+
+    /** Puts [offer] in the field for the model to download and checks it; the user then downloads it or not. */
+    fun chooseOffer(offer: ModelOffer) {
+        if (!offer.enoughMemory) return
+        changeWantedModel(offer.id)
+        checkWantedModel()
     }
 
     fun changeWantedModel(name: String) {
@@ -213,7 +231,8 @@ object AIModelViewModel {
         }
     }
 
-    private fun applyCatalog(result: Result<ModelCatalog>) {
+    private suspend fun applyCatalog(result: Result<ModelCatalog>) {
+        if (managingModels) refreshOffers()
         val catalog = result.getOrNull()
         if (catalog == null) {
             println("ERROR: Failed to load model list: ${result.exceptionOrNull()?.message}")
