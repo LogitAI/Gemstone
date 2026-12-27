@@ -108,10 +108,21 @@ def max_session_kv_memory() -> int:
 def prefix_kv_memory() -> int:
     """
     The most one engine keeps of prompts it has read, for the next request that begins the same (S1.12): an eighth of
-    the machine's memory, at most 2 GB. 0 keeps nothing. (Agent proposal, not confirmed.)
+    the machine's memory, at most 2 GB, and on a phone at most 256 MB. 0 keeps nothing.
     """
-    from .registry import device_memory
-    return _memory_setting("GEMSTONE_PREFIX_KV_MEMORY", min(2_000_000_000, (device_memory() or 8_000_000_000) // 8))
+    from .registry import device_memory, on_phone
+    most = 256_000_000 if on_phone() else 2_000_000_000
+    return _memory_setting("GEMSTONE_PREFIX_KV_MEMORY", min(most, (device_memory() or 8_000_000_000) // 8))
+
+
+def prefix_caches() -> int:
+    """ How many of them one engine keeps (GEMSTONE_PREFIX_CACHES): four, on a phone one. 0 keeps nothing. """
+    from .prefix_cache import MOST
+    from .registry import on_phone
+    try:
+        return max(0, int(os.environ.get("GEMSTONE_PREFIX_CACHES", "")))
+    except ValueError:
+        return 1 if on_phone() else MOST
 
 
 class SessionKVCache:

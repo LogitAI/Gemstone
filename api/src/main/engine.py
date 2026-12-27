@@ -24,7 +24,7 @@ import random
 import threading
 import time
 
-from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, takes_static_cache
+from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, PrefixCaches, new_cache, parts
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
@@ -231,8 +231,8 @@ class Engine:
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
-        from .settings import prefix_kv_memory
-        self._prefixes = PrefixCaches(prefix_kv_memory())
+        from .settings import prefix_caches, prefix_kv_memory
+        self._prefixes = PrefixCaches(prefix_kv_memory(), prefix_caches())
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -536,12 +536,15 @@ class Engine:
             if fast is not None and takes and fast.torchnative_compile["background"].ready:
                 model = fast
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
+            # Reading in parts costs a little, so only where a later request can go on from them. What decides it is the
+            # request and the settings, never an earlier request.
             in_parts = (session_kv is None and batch_params is None and pace is None and not kwargs
-                        and prompt_length > PART and self._reads_in_parts())
+                        and prefix_owner is not None and self._prefixes.on
+                        and prompt_length > PART and self._reads_in_parts()
+                        and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
             held, compiled = 0, model is not self.model
             if in_parts:
-                if prefix_owner is not None:
-                    past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
+                past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
                 if not compiled:
                     past_kv = generation_kwargs[cache_argument()] = past_kv if past_kv is not None else new_cache(model)
             if model is not self.model:
@@ -591,7 +594,7 @@ class Engine:
                             read = end
                         else:
                             result = model.generate(**generation_kwargs)
-                        if in_parts and prefix_owner is not None:
+                        if in_parts:
                             self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache)
                         if result is None:  # cancelled between two parts of the prompt
                             streamer.end()

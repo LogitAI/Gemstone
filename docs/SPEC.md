@@ -492,7 +492,7 @@ Implemented (#63), `api/src/main/engine.py`:
 request. An answer never depends on earlier requests; the time it takes may.
 
 - On the exclusive path a prompt of more than 512 tokens is read in parts of 512, whether or not
-  anything was kept, and the KV cache stays in the engine afterwards (`api/src/main/prefix_cache.py`).
+  an earlier one is there, and the KV cache stays in the engine afterwards (`api/src/main/prefix_cache.py`).
   The next request whose tokens begin the same goes on from the end of the last part that is equal.
   Every part is computed with the same tokens together as from an empty cache, so the answer is the
   same bit for bit. The tokens of an answer were computed one by one, so they are read again.
@@ -500,11 +500,14 @@ request. An answer never depends on earlier requests; the time it takes may.
 - **Only between requests with the same API key** (its SHA-256 is compared, the key is not kept).
   Otherwise a client could tell from the time what another one had sent. Requests without a key
   share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
-- The cache itself says whether it can be cut back (`can_rewind`). One that cannot, such as a sliding
-  window that dropped tokens on upstream PyTorch, is not reused, and the prompt is read whole.
-- An engine keeps at most four caches and `GEMSTONE_PREFIX_KV_MEMORY` bytes of them, the newest
-  first; default an eighth of the machine's memory, at most 2 GB (agent proposal, not confirmed); 0
-  keeps nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
+- The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
+  which nothing may be kept is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
+  PyTorch, or a model that is not compiled yet).
+- An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
+  them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
+  nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
+- On a phone: one cache, at most 256 MB, none while less than 1 GB is available (this number: agent proposal,
+  not confirmed), and all are dropped when the system reports low memory, also while a model answers.
 - A client that leaves while its prompt is read stops it at the end of the part.
 - Not covered: a request the batch serves (the prompt and its token limit fit the paged cache of 8192
   tokens), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
