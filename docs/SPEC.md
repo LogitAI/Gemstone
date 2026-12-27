@@ -1246,10 +1246,20 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   `chat(model_id, history, message)` yields the WebSocket stream's frames (S1.4), ending with `<EOS>`,
   through the same registry and lease as the server; the lease is released however the stream ends. A
   model that is not on the device raises `LookupError`: nothing is downloaded.
-- **The model is loaded before the first message (implemented; agent proposal, not confirmed).** On the in-app transport
+- **The model is loaded before the first message (implemented; leader decision 2026-12-27).** On the in-app transport
   the app calls `inapp.prepare(model_id)` for the selected model, or the default one, once the model list is there and
   whenever another model is selected. So the load and the reading of the kept graphs (S1.11) run while the user types.
-  The model then stays loaded as long as after a message (S1.14). A message sent earlier waits for the same load.
+  Its limits:
+  - Only a model whose files are all on the device; nothing is downloaded.
+  - Only on a device with the memory the model's offer asks for (S2.5) and with as much memory available as its weights
+    take. Elsewhere the first message loads it.
+  - A message goes first: while one is answered or a model loads, `prepare` does nothing. A message for the model being
+    loaded waits for that load; one for another model waits for it to end too, because a load cannot be stopped.
+  - `inapp.release_memory()` unloads it, unless it is answering, when Android reports low memory, and when the app has
+    been off the screen for 30 seconds. On return it is loaded again; after low memory only with the next message.
+
+  Otherwise it stays loaded as long as after a message (S1.14). Tests: `api/tests/test_inapp.py`,
+  `app/src/desktopTest/kotlin/gemstone/framework/network/InAppChatTest.kt`.
 - **The app starts Python with the first call (implemented on Android; agent proposal, not confirmed).** The in-app
   transport is active from the first frame on, and a message sent before Python is up waits for it. A normal start
   downloads nothing. The device checks of #42 (`load_check`, `model_check`), which download and load a model of

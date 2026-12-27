@@ -115,8 +115,39 @@ def test_a_prepared_model_is_loaded_free_and_used_by_the_first_message(setup):
     (resident,) = reg._residents.values()
     list(inapp.chat(prepared, [], "Hi", registry=reg))
     assert list(reg._residents.values()) == [resident]
-    with pytest.raises(LookupError):
-        inapp.prepare("gemma4:e4b", registry=reg)
+    assert not inapp.prepare("someone/not-here", registry=reg) and len(reg._residents) == 1
+
+    # Released only while it is idle
+    reply = inapp.chat(prepared, [], "Hi", registry=reg)
+    next(reply)
+    assert not inapp.release_memory(registry=reg) and active(reg)
+    reply.close()
+    assert inapp.release_memory(registry=reg) and not reg._residents
+
+
+def test_a_model_is_prepared_only_where_the_memory_is_there_and_no_message_waits(setup, monkeypatch):
+    from api.src.main import registry as registry_module
+
+    reg, first, other = setup["registry"], QWEN, "someone/other"
+    setup["store"].models[other] = FakeStore._entry(other)
+    needed = registry_module.estimate_memory(reg.store.get(first))
+    assert needed > 0
+    monkeypatch.setattr(registry_module, "available_memory", lambda: needed - 1)
+    assert not inapp.prepare(first, registry=reg)
+    monkeypatch.setattr(registry_module, "available_memory", lambda: needed)
+    offer = registry_module.Offer(first, "", "", 1, 1000)
+    monkeypatch.setattr(registry_module, "OFFERS", (offer,))
+    monkeypatch.setattr(registry_module, "device_memory", lambda: 999)
+    assert not inapp.prepare(first, registry=reg)
+    assert not reg._residents
+    monkeypatch.setattr(registry_module, "device_memory", lambda: 1000)
+    monkeypatch.setattr(registry_module, "available_memory", lambda: None)
+
+    reply = inapp.chat(other, [], "Hi", registry=reg)
+    next(reply)
+    assert not inapp.prepare(first, registry=reg)
+    reply.close()
+    assert inapp.prepare(first, registry=reg)
 
 
 def test_a_model_not_on_the_device_is_refused_and_not_downloaded(setup):

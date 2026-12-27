@@ -85,6 +85,10 @@ class PythonInAppEngine(
         }
     }
 
+    override suspend fun releaseMemory(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { if (configured) python.exec("gemstone_ondevice.release_memory()") }  // else nothing is loaded
+    }
+
     override suspend fun offers(): List<ModelOffer> = withContext(Dispatchers.IO) {
         ensureConfigured()
         ModelOffer.parse(python.eval("json.dumps(gemstone_ondevice.offers())"))

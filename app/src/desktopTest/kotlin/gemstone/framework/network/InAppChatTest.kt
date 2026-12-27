@@ -8,11 +8,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 
 /**
@@ -29,6 +32,13 @@ class InAppChatTest {
 
         override suspend fun prepare(modelId: String): Result<Unit> {
             prepared += modelId
+            return Result.success(Unit)
+        }
+
+        val releases = AtomicInteger()
+
+        override suspend fun releaseMemory(): Result<Unit> {
+            releases.incrementAndGet()
             return Result.success(Unit)
         }
 
@@ -112,6 +122,35 @@ class InAppChatTest {
         Thread.sleep(200)
         assertEquals(listOf("on-device/tiny"), engine.prepared.toList())
         assertEquals(emptyList(), engine.prompts)
+    }
+
+    @Test
+    fun theModelIsGivenBackAWhileAfterTheAppLeftTheScreenAndLoadedAgainOnReturn() {
+        val engine = FakeEngine()
+        ChatTransports.active = InAppChatTransport(engine)
+        AIModelViewModel.refreshAIModels()
+        waitFor("the model to be loaded") { engine.prepared.size == 1 }
+        try {
+            AIModelViewModel.onBackground()  // a short look at another app
+            AIModelViewModel.onForeground()
+            AIModelViewModel.backgroundGrace = 50.milliseconds
+            Thread.sleep(200)
+            assertEquals(0, engine.releases.get())
+            assertEquals(1, engine.prepared.size)
+
+            AIModelViewModel.onBackground()
+            waitFor("the memory to be released") { engine.releases.get() == 1 }
+            AIModelViewModel.onForeground()
+            waitFor("the model to be loaded again") { engine.prepared.size == 2 }
+
+            AIModelViewModel.onLowMemory()
+            waitFor("the memory to be released") { engine.releases.get() == 2 }
+            AIModelViewModel.refreshAIModels()
+            Thread.sleep(200)
+            assertEquals(2, engine.prepared.size)  // not at once again while the memory is short
+        } finally {
+            AIModelViewModel.backgroundGrace = 30.seconds
+        }
     }
 
     @Test

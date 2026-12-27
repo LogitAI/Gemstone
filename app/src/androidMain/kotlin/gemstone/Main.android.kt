@@ -95,6 +95,23 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    override fun onStart() {
+        super.onStart()
+        AIModelViewModel.onForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AIModelViewModel.onBackground()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // TRIM_MEMORY_UI_HIDDEN only says that the app left the screen, which onStop handles.
+        @Suppress("DEPRECATION")
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) AIModelViewModel.onLowMemory()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         ChatViewModel.onCleared()
