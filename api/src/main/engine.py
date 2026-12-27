@@ -138,6 +138,7 @@ class Engine:
     stream is closed (#35); in a batch only that request is removed.
     """
 
+    alone_first = True  # a request that finds the model free runs alone until another one comes (S1.12)
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
@@ -440,13 +441,12 @@ class Engine:
                 )
             else:
                 params = dict(_GREEDY)
+        alone = (input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
+                 kwargs, session_kv, params, pace, prefix_owner)
         if params is not None and not draft:
-            chunks = batcher.stream(input_ids, max_new_tokens, params, cancel)
+            chunks = self._alone_or_batched(alone, batcher.stream(input_ids, max_new_tokens, params, cancel))
         else:
-            chunks = self._generate_exclusive(
-                input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                kwargs, session_kv, params, pace, prefix_owner,
-            )
+            chunks = self._generate_exclusive(*alone)
         if timed is not None:
             chunks = timed(chunks, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
         fast = self._compiled
@@ -472,22 +472,32 @@ class Engine:
                 break
         self._graphs_were_kept = False  # one wait for each load
 
+    def _alone_or_batched(self, alone: tuple, batched) -> Generator[str, None, None]:
+        """ A request that finds the model free runs alone, which is faster, until another one comes; else in the batch. """
+        with self._gate.at_once() if self.alone_first else nullcontext() as share:
+            if share is not None:
+                yield from self._generate_exclusive(*alone, share=share)
+                return
+        yield from batched
+
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None, batch_params=None, pace=None, prefix_owner=None,
+        kwargs, session_kv=None, batch_params=None, pace=None, prefix_owner=None, share=None,
     ) -> Generator[str, None, None]:
         """
         One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
         the model up at the next step's end when another request waits to join the batch, and goes on in it.
         With `pace` a drafting reply that turns out slower than one without the drafter goes on without it.
-        A long prompt is read in parts, of which `prefix_owner` may have some from an earlier request.
+        A long prompt is read in parts, of which `prefix_owner` may have some from an earlier request, and between
+        which it can be given up as well. `share`: the caller holds the gate already, and this is what it gave.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
         gate, batcher, stop = self._gate, self._batcher, threading.Event()
         prompt_length = len(input_ids)
-        accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
+        accepted: List[int] = []  # the reply's tokens at the hand-over
+        given_up = threading.Event()  # there was a hand-over
         ends = ()  # the tokens that end a reply, asked for only where one may be given up and continued
         if pace is not None:
             eos = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
@@ -507,10 +517,11 @@ class Engine:
                 if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
                     return False  # the reply is complete: `generate` ends it
                 accepted.extend(tokens)
+                given_up.set()
                 return True
 
         kv_lock = getattr(session_kv, "lock", None) or nullcontext()
-        with kv_lock, gate.exclusive(self._wait()) as share:
+        with kv_lock, gate.exclusive(self._wait()) if share is None else nullcontext(share) as share:
             inputs = torch.tensor([input_ids], dtype=torch.long, device=self.model.device)
             if batch_params is None:
                 streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
@@ -536,15 +547,17 @@ class Engine:
             if fast is not None and takes and fast.torchnative_compile["background"].ready:
                 model = fast
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
-            # Reading in parts costs a little, so only where a later request can go on from them. What decides it is the
-            # request and the settings, never an earlier request.
-            in_parts = (session_kv is None and batch_params is None and pace is None and not kwargs
-                        and prefix_owner is not None and self._prefixes.on
-                        and prompt_length > PART and self._reads_in_parts()
-                        and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
+            # Reading in parts costs a little, so only where a later request can go on from them, or where another one
+            # may take the model over between two (what the batch serves keeps keys and values by position). What decides
+            # it is the request and the settings, never an earlier one.
+            in_parts = session_kv is None and pace is None and not kwargs and prompt_length > PART
+            keeps = (in_parts and prefix_owner is not None and self._prefixes.on and self._reads_in_parts()
+                     and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
+            in_parts = in_parts and (keeps or batch_params is not None)
             held, compiled = 0, model is not self.model
             if in_parts:
-                past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
+                if keeps:
+                    past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
                 if not compiled:
                     past_kv = generation_kwargs[cache_argument()] = past_kv if past_kv is not None else new_cache(model)
             if model is not self.model:
@@ -588,15 +601,18 @@ class Engine:
                         for end in parts(held, prompt_length) if in_parts else ():
                             if stop.is_set() or (cancel is not None and cancel.is_set()):
                                 break
+                            if batch_params is not None and gate.batch_waits():
+                                given_up.set()
+                                break
                             model.generate(input_ids=inputs[:, :end], attention_mask=torch.ones_like(inputs[:, :end]),
                                            max_new_tokens=1, do_sample=False,
                                            pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
                             read = end
                         else:
                             result = model.generate(**generation_kwargs)
-                        if in_parts:
+                        if keeps:
                             self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache)
-                        if result is None:  # cancelled between two parts of the prompt
+                        if result is None:  # cancelled or given up between two parts of the prompt
                             streamer.end()
                             return
                     if pace is not None and pace.gave_up:
@@ -635,7 +651,7 @@ class Engine:
                     for new in streamer:
                         tokens += new
                         yield from reply.more(tokens)
-                    if not accepted:
+                    if not given_up.is_set():
                         yield from reply.more(tokens, done=True)
                 exhausted = True
             finally:
@@ -648,7 +664,7 @@ class Engine:
                 self._speeds.drafted(pace.gave_up)
             if failure:
                 raise failure[0]
-            if accepted:
+            if given_up.is_set():
                 share(batcher.start, batcher.stop)
                 yield from batcher.run(
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
@@ -974,6 +990,20 @@ class _Gate:
             return self._shared_waiting > 0 and self._exclusive_waiting == 0
 
     @contextmanager
+    def at_once(self):
+        """ `exclusive` for a holder that finds the gate free; for any other one nothing, and it gives None. """
+        with self._cond:
+            free = not (self._exclusive or self._shared or self._exclusive_waiting or self._shared_waiting)
+            if free:
+                self._visits += 1
+                self._exclusive = True
+        if not free:
+            yield None
+            return
+        with self._held() as share:
+            yield share
+
+    @contextmanager
     def exclusive(self, timeout: Optional[float] = None):
         """
         Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`.
@@ -991,6 +1021,11 @@ class _Gate:
             if not taken:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             self._exclusive = True
+        with self._held() as share:
+            yield share
+
+    @contextmanager
+    def _held(self):
         leave = None
 
         def share(on_first, on_last):
