@@ -662,7 +662,13 @@ def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[i
         raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")
     if AutoTokenizer.from_pretrained(assistant_model, **hub_kwargs).get_vocab() != tokenizer.get_vocab():
         raise ValueError(f"The drafter {assistant_model} does not have the target's vocabulary.")
-    loaded = AutoModelForCausalLM.from_pretrained(assistant_model, dtype=target.dtype, **NO_HUB_CODE, **hub_kwargs)
+    # Nine tenths of Gemma 4's drafter are its output table, of which a call reads one row in 64. torchnative can
+    # leave it in the file, in the type it has there; the other weights get the target's afterwards.
+    leave_table = _table_in_file() if gemma4 and str(target.dtype) == "torch.float32" and target.device.type == "cpu" else None
+    loaded = AutoModelForCausalLM.from_pretrained(
+        assistant_model, dtype="auto" if leave_table else target.dtype, **NO_HUB_CODE, **hub_kwargs)
+    if leave_table is not None:
+        leave_table(loaded, target.dtype)
     own, known = (model.config.get_text_config().vocab_size for model in (loaded, target))
     if own > known:
         raise ValueError(f"The drafter {assistant_model} can propose {own} token ids, the target knows {known}.")
@@ -1652,6 +1658,15 @@ def _use_torchnative_quantizers() -> bool:
     except ImportError:
         return False
     return True
+
+
+def _table_in_file():
+    """ torchnative's `table_in_file`, or None where this torch has none. """
+    try:
+        from torchnative.compile.drafter import table_in_file
+    except ImportError:
+        return None
+    return table_in_file
 
 
 def _is_gemma_qat(config: Dict[str, Any]) -> bool:
