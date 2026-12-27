@@ -40,6 +40,14 @@ class ModelBusy(TimeoutError):
     """
 
 
+class PromptTooLong(ValueError):
+    """ The prompt leaves no room for an answer in the model's context. Raised before anything is generated. """
+
+    def __init__(self, prompt_tokens: int, context_length: int):
+        super().__init__(f"The prompt ({prompt_tokens} tokens) exceeds the context length ({context_length} tokens).")
+        self.prompt_tokens, self.context_length = prompt_tokens, context_length
+
+
 def queue_timeout_default() -> float:
     """ `GEMSTONE_QUEUE_TIMEOUT` (seconds or a duration such as "5m"; 0 or negative: wait without a limit), else 5 minutes. """
     value = os.environ.get("GEMSTONE_QUEUE_TIMEOUT")
@@ -328,6 +336,7 @@ class Engine:
         chat_template_kwargs: Optional[Dict[str, Any]] = None,
         session_kv: Optional[Any] = None,
         draft: Optional[bool] = None,
+        settled: Optional[Dict[str, Any]] = None,
         **kwargs
     ) -> Generator[str, None, None]:
         """
@@ -341,7 +350,10 @@ class Engine:
         length, but when the request can join the batch, up to what the paged KV cache holds
         (`min(context length, kv_cache_tokens)` in total with the prompt), so a request that sets
         no limit still batches. A request that sets a larger limit explicitly takes the exclusive
-        path. A request that waits for the model longer than `queue_timeout` raises `ModelBusy`.
+        path. A limit larger than the room the prompt leaves in the context ends at that room; a prompt
+        that leaves none raises `PromptTooLong`. `settled`, when given, gets the limit in force as
+        `max_new_tokens`, so that a caller can tell an answer that was cut from one that ended.
+        A request that waits for the model longer than `queue_timeout` raises `ModelBusy`.
 
         The request joins the running batch unless it needs something the batch does not do, in
         which case it takes the exclusive path (`model.generate`, alone, as in M1):
@@ -382,18 +394,23 @@ class Engine:
         prompt_length = len(input_ids)
         batcher = self._batcher
         batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and plain
+        room = None if self.context_length is None else self.context_length - prompt_length
+        if room is not None and room <= 0:
+            raise PromptTooLong(prompt_length, self.context_length)
         if max_new_tokens <= 0:
-            if self.context_length is None:
+            if room is None:
                 raise ValueError("max_new_tokens must be positive when the context length is unknown.")
-            max_new_tokens = self.context_length - prompt_length
+            max_new_tokens = room
             if batchable:
                 # No limit was set: take what the paged KV cache can hold, so the request batches.
                 # A prompt that already fills the cache cannot, and runs exclusive up to the context.
                 fitting = min(self.context_length, batcher.kv_cache_tokens) - prompt_length
                 if fitting > 0:
                     max_new_tokens = fitting
-        if max_new_tokens <= 0:
-            raise ValueError(f"The prompt ({prompt_length} tokens) exceeds the token limit ({self.context_length}).")
+        elif room is not None:
+            max_new_tokens = min(max_new_tokens, room)
+        if settled is not None:
+            settled["max_new_tokens"] = max_new_tokens
 
         params = None  # what the batch needs to serve the request
         if batchable and batcher.fits(prompt_length + max_new_tokens):

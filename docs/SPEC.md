@@ -206,7 +206,8 @@ The tools:
   condition variable, not a spin loop. `calculate` parses with `ast` (numbers, `+ - * / // **`,
   parentheses, `pi`, `e`, `abs round pow sqrt sin cos tan log log10 exp`), caps expressions at 1000
   characters and integer results at 100 000 bits, so `9**9**9**9` returns `Error: Result too large`
-  at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying.
+  at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying;
+  for a chat that is too long it says so and suggests a new one.
 - Code: `api/src/main/harness/`.
   Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_robustness.py` (#113).
 
@@ -266,7 +267,8 @@ Implemented (#65), `api/src/main/openai_api.py`:
   "offline" or that the download failed (#114). The
   extension `keep_alive` (as in Ollama, default 5 minutes) sets how long the model stays loaded.
 - `POST /v1/chat/completions` accepts `model`, `messages` (`system`, `user`, `assistant` with
-  optional `tool_calls`, `tool` with `tool_call_id`; content as a string or a list of text parts),
+  optional `tool_calls`, `tool` with `tool_call_id`; content as a string or a list of text parts; any
+  other part, an image for example, is a 400 that names the model and the reason),
   `tools`, `tool_choice` (`auto`, `none`, `required`, or one named function), `temperature`,
   `top_p`, `max_tokens` / `max_completion_tokens`, `seed`, `stop`, `stream` and
   `stream_options.include_usage`. The messages go to the model's engine as they are: the model's
@@ -279,7 +281,7 @@ Implemented (#65), `api/src/main/openai_api.py`:
   (`id` `call_<24 hex>`, `type: "function"`, `function.arguments` a JSON string); streaming sends
   each as one tool-call delta carrying the whole call. Tags split across engine chunks are
   recognised. `finish_reason` is `tool_calls` when any call was returned, else `length` when the
-  token limit was reached, else `stop`. With `tool_choice: "none"` the tools are not sent and no
+  token limit, or the end of the context, was reached, else `stop`. With `tool_choice: "none"` the tools are not sent and no
   output is parsed as a call. A block that is not valid JSON is returned as content.
 - `reasoning_effort` switches thinking: `none` or `minimal` passes `enable_thinking=False` to the
   chat template (Qwen3 then skips its reasoning), any other value passes `True`. The vLLM extension
@@ -297,7 +299,8 @@ Implemented (#65), `api/src/main/openai_api.py`:
 - A streaming client that disconnects stops its generation (the engine's `cancel` is set and its
   stream closed), as on the WebSocket (#35).
 - Errors use OpenAI's shape `{"error": {"message", "type", "param", "code"}}`: an unknown model is
-  HTTP 404 (`model_not_found`), a malformed request HTTP 400 (`invalid_request_error`), an
+  HTTP 404 (`model_not_found`), a malformed request HTTP 400 (`invalid_request_error`), a prompt that
+  leaves no room for an answer HTTP 400 (`context_length_exceeded`, before anything is generated, #357), an
   engine failure before streaming starts HTTP 500.
 
 Not yet: `n` > 1, `logprobs`, `response_format`, `/v1/completions`, `/v1/embeddings`.
@@ -385,6 +388,9 @@ Implemented (#84), `api/src/main/engine.py`:
   A prompt that already fills the cache, a request the batch cannot serve, and an engine without
   batching still get the whole context, on the exclusive path. An explicit `max_new_tokens` larger
   than the cache stays exclusive: nothing is capped silently.
+- **The context is the end.** A prompt that leaves no room for an answer raises `PromptTooLong`, with a
+  limit or without. A limit larger than the room the prompt leaves ends at that room, and the caller
+  learns the limit in force (`settled`), so that the APIs answer `length` (#357).
 - A request waits at most `queue_timeout` for the model (`Engine(queue_timeout=)`, else
   `GEMSTONE_QUEUE_TIMEOUT` in seconds or as a duration such as `5m`, default 300 s, 0 or negative
   for no limit): an exclusive request behind running batched ones or another exclusive one, and a
@@ -712,8 +718,10 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
   download a catalogue model that is not in the cache (`qwen3` and the Ollama names that map to it),
   as the app and the OpenAI API do, so `ollama run qwen3` works on a fresh install. Any other model
   that is not pulled stays a 404; an offline or failed download is a 503 (#114).
-- **Chat.** `messages` (`role`, `content`, `tool_calls`, `tool_name`); `images` are dropped (no
-  vision support). `tools` go to the chat template; a `<tool_call>{json}</tool_call>` block the
+- **Chat.** `messages` (`role`, `content`, `tool_calls`, `tool_name`); a
+  message with `images` is a 400 that names the model and the reason (text only). `thinking` of an
+  earlier message goes to the chat template as `reasoning_content`; the template decides whether the
+  model reads it. `tools` go to the chat template; a `<tool_call>{json}</tool_call>` block the
   model emits becomes `message.tool_calls: [{function: {name, arguments}}]` and is never executed
   (pass-through, S1.10). A block that is not valid JSON stays in the content as text.
 - **Thinking (#118).** `think: false` passes `enable_thinking=False` to the chat template, so a
@@ -732,8 +740,15 @@ Implemented (M3 scope, #66; the rest of the commands, #75):
   (`done_reason: "load"`), or with `keep_alive: 0` unloads it (`"unload"`).
 - **Generate.** `prompt` and `system` become a system and a user message through the chat
   template. `raw: true` is refused (400): the engine always applies the chat template.
-  `suffix`, `template`, `context`, `images` and `format` are ignored.
-- **Final fields.** `done_reason` is `stop`, or `length` when `eval_count` reaches `num_predict`.
+  `suffix`, `template`, `context` and `format` are ignored; `images` are a 400, as in a chat.
+- **Too long is an error, which differs from Ollama (#357).** A prompt that leaves no room for an
+  answer in the model's context is a 400 before anything is generated, also for `"stream": true`.
+  Ollama drops old messages without a word unless `truncate: false` is sent. Gemstone does so only
+  for a client that sends `truncate: true` itself: the oldest messages go until the prompt fits, the
+  system messages and the last message stay, and when those alone are too long it is a 400 too.
+  Nothing of a sequence is cut in silence, because a harness builds it (`INTENT.md` 4.1).
+- **Final fields.** `done_reason` is `stop`, or `length` when `eval_count` reaches the limit in force:
+  `num_predict`, or the room the prompt leaves in the context or the KV cache (S1.12) when that is smaller.
   `prompt_eval_count` is the templated prompt's token count; `eval_count` re-tokenises the
   generated text (it can differ from the generated token count by a token or two, and excludes the
   end-of-sequence token). Durations are wall-clock nanoseconds: `load_duration` is the load done

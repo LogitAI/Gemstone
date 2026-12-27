@@ -242,7 +242,7 @@ def test_chat_forwards_options_to_the_engine(setup):
     setup["client"].post("/api/chat", json={
         "model": "qwen3", "stream": False,
         "messages": [{"role": "system", "content": "Be brief."},
-                     {"role": "user", "content": "Hi", "images": ["aGVsbG8="]}],
+                     {"role": "user", "content": "Hi"}],
         "options": {"seed": 42, "temperature": 0.3, "top_p": 0.8, "top_k": 7, "min_p": 0.1,
                     "typical_p": 0.9, "repeat_penalty": 1.2, "num_predict": 64, "num_ctx": 4096},
     })
