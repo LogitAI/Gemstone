@@ -467,6 +467,9 @@ speed counts most. When a second one comes that the batch can serve, both go on 
 - **A greedy or seeded answer may differ when somebody else asks at the same time.** Both ways compute the same numbers
   with other roundings. In float32 the tests get equal answers; with `q8_0` the texts of Qwen3-0.6B differed. An
   answer still never depends on earlier requests.
+- **In a batch every request attends to its own keys only** (#365, `api/src/main/batch_attention.py`). transformers lays
+  the requests behind each other and hides them from each other with a mask, so that each reads the keys of all. Here
+  the attention is computed request by request, which is less work, and its sums do not depend on who else is there.
 - A request that joins a running batch stays in it, also when it is the last one.
 - `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).
 - Measured once each (Mac mini M1, 4 threads, torchnative 0.1.0b13 candidate, Qwen3-0.6B `q8_0`, compiled), alone first
@@ -555,7 +558,7 @@ request. An answer never depends on earlier requests; the time it takes may.
 
 Tests: `api/tests/test_alone_first.py` (a second request during the prompt, in the middle of the answer and at the same time);
 `api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
-ones; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
+ones; a request in a batch attends to its own keys only; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run
 44592107867, [`serving/engine.md`](serving/engine.md) §7.1) and `benchmarks/batching_breakdown.py` (#74:
@@ -1092,11 +1095,11 @@ and the built-in harness is not involved.
 Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
-behind the real server it ran two tool calls, one in each form, and sent the results back. With Qwen3-0.6B in `bfloat16`
-(Mac mini M1, torchnative after 0.1.0b12) every request was answered, but the model is too small for this use: of 16 plain
-requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a call that is not valid
-JSON, which came back as text. The first request took 100 s to its first output while the model was still being compiled,
-later ones 24 to 71 s.
+behind the real server it ran two tool calls, one in each form, and sent the results back. The connection works, but Qwen3-0.6B is too small for
+Claude Code: of 16 plain requests, thinking on and off, 8 called the right tool with the arguments it needs, and one wrote a
+call that is not valid JSON, which came back as text. That was so in `q8_0` (wheel of torchnative 0.1.0b13, Mac mini M1) and in
+`bfloat16` (a build before it). Asked by Claude Code itself to run one command, it called a tool that does not exist. In
+`q8_0` the first of the 16 took 64 s to its first output, later ones 27 to 41 s.
 
 Tests: `api/tests/test_messages_api.py` (a scripted engine).
 

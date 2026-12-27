@@ -24,6 +24,7 @@ import random
 import threading
 import time
 
+from .batch_attention import attend_to_own_keys
 from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, PrefixCaches, new_cache, parts
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
@@ -1212,6 +1213,7 @@ class _Batcher:
             self.manager = model.init_continuous_batching(
                 generation_config=generation_config, continuous_batching_config=cb_config
             )
+            attend_to_own_keys()
             self.manager.logit_processor = _sampling_processors()
             self.manager.warmup()  # creates the batch processor and allocates the paged KV cache now
         except _BatchingUnavailable:

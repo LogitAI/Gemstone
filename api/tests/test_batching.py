@@ -238,3 +238,28 @@ def test_batched_decode_runs_on_plain_sdpa(engine, monkeypatch):
 
     assert calls, "the batched decode never called F.scaled_dot_product_attention"
     assert all(c == (4, 4, 4, "sdpa") for c in calls), set(calls)
+
+
+def test_a_request_in_a_batch_attends_to_its_own_keys_only(engine, monkeypatch):
+    """ #365: the keys an attention call gets never exceed what its longest request holds, and the text is as if alone. """
+    import torch.nn.functional as F
+
+    monkeypatch.setattr(engine, "alone_first", False)
+    long = [{"role": "user", "content": "Once upon a time there was a small house in the forest, and in it " * 30}]
+    calls = [(PROMPTS[0], {}), (long, {}), (PROMPTS[2], {})]
+    alone = [generate(engine, messages) for messages, _ in calls]
+    original, seen = F.scaled_dot_product_attention, []
+
+    def watching(query, key, *args, **kwargs):
+        seen.append((query.shape[2], key.shape[2]))
+        return original(query, key, *args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", watching)
+    chunks, _ = run_concurrently(engine, calls)
+    assert ["".join(c) for c in chunks] == alone
+    size = lambda messages: len(engine.tokenizer(engine.tokenizer.apply_chat_template(  # noqa: E731
+        messages, chat_template=engine.chat_template, add_generation_prompt=True, tokenize=False))["input_ids"])
+    together, longest = sum(size(m) for m, _ in calls), size(long)
+    steps = [keys for rows, keys in seen if rows == 1]
+    assert steps and max(steps) <= longest + GREEDY["max_new_tokens"] < together + len(calls)
+    assert min(steps) < longest  # the short ones have calls of their own
