@@ -127,7 +127,9 @@ which a template writes at its end, are the same tokens in every conversation; i
 across turns of the same session. A session's KV cache is freed when the session closes or expires
 (S1.3), when its model is unloaded or evicted (S1.14), and from the least recently used session
 first when the total bytes of all sessions' KV caches exceed `GEMSTONE_MAX_SESSION_KV_MEMORY`
-(default `512MB`; `0` disables the cap).
+(default `512MB`; `0` disables the cap). The session just used is not dropped: if its cache alone is larger, it keeps
+the first tokens that fit, which the next prompt begins with, the system prompt and the tools first.
+A cache whose sliding window is full cannot be cut and stays whole.
 
 A model that must be fetched but cannot be (the machine is offline, or the download fails) closes
 the socket with code `1011` and a reason of at most 123 bytes that names the model, says whether
@@ -169,7 +171,7 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
   the tool finishes; the client's history keeps only the `<cached_result:<call id>>` placeholder.
   `get_cache_data(tool_call_cache_id)` (default tool, `utils/cache.py`) returns the cached result,
   or `Cache '<id>' not found`, so a later turn answers from an earlier result without calling the
-  original tool again. The Qwen3 system prompt tells the model to check the cache first. The cache
+  original tool again. The Qwen3 system prompt for replies without thinking tells the model to check the cache first. The cache
   is passed to `BaseModel.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
   session closes. It lives in memory only and is not shared between sessions.
 - Call ids are `call_<YYYYmmddHHMMSS>_<8 hex>`, unique even within one second (the former
@@ -194,6 +196,7 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
 | `qwen3` (default) | `Qwen/Qwen3-0.6B` (Hugging Face, safetensors) | 40 960 | yes |
 
 Each model carries its own system prompt and sampling defaults, and runs on the engine of S1.11.
+Qwen3 has two: a short one for thinking, its default, and a longer one for `enable_thinking=False` or a user's `/no_think`.
 The registry maps a Hugging Face id to its model class (`registry.model_class_for`): a catalogue
 model's weights get its Gemstone class; any other Hugging Face id gets a plain `BaseModel` subclass
 with no tools and the base sampling defaults.
@@ -351,6 +354,9 @@ Implemented (#84), `api/src/main/engine.py`:
   directory), so the next load of a model reads them instead of compiling, where torchnative can (torchnative#639).
   They are made again when the model, the drafter, torchnative, transformers or the number of threads is another,
   and when the file is damaged; the replies are the same. `Engine(graphs_dir=None)`, the default, keeps none.
+  The first reply after a load waits until kept graphs are read, at most 20 seconds, because a reply that starts
+  without them stays uncompiled to its end. It does not wait for a compile, the one after kept graphs that do not
+  hold included.
 - A request that sets no limit (`max_new_tokens <= 0`, the default of the app, Ollama and OpenAI
   entry points) means "as many as fit". When it can batch, its budget is
   `min(context length, kv_cache_tokens) - prompt length`, so default requests batch (#111) instead
@@ -1246,6 +1252,24 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   `chat(model_id, history, message)` yields the WebSocket stream's frames (S1.4), ending with `<EOS>`,
   through the same registry and lease as the server; the lease is released however the stream ends. A
   model that is not on the device raises `LookupError`: nothing is downloaded.
+- **The model is loaded before the first message (implemented; leader decision 2026-12-27).** On the in-app transport
+  the app calls `inapp.prepare(model_id)` for the selected model, or the default one, once the model list is there and
+  whenever another model is selected. So the load and the reading of the kept graphs (S1.11) run while the user types.
+  Its limits:
+  - Only a model whose files are all on the device; nothing is downloaded.
+  - Only on a device with the memory the model's offer asks for (S2.5) and with as much memory available as its weights
+    take. Elsewhere the first message loads it.
+  - A message goes first: while one is answered or a model loads, `prepare` does nothing. A message for the model being
+    loaded waits for that load; one for another model waits for it to end too, because a load cannot be stopped.
+  - `inapp.release_memory()` unloads it, unless it is answering, when Android reports low memory, and when the app has
+    been off the screen for 30 seconds. On return it is loaded again; after low memory only with the next message.
+
+  Otherwise it stays loaded as long as after a message (S1.14). Tests: `api/tests/test_inapp.py`,
+  `app/src/desktopTest/kotlin/gemstone/framework/network/InAppChatTest.kt`.
+- **The app starts Python with the first call (implemented on Android; agent proposal, not confirmed).** The in-app
+  transport is active from the first frame on, and a message sent before Python is up waits for it. A normal start
+  downloads nothing. The device checks of #42 (`load_check`, `model_check`), which download and load a model of
+  their own, run only in a debuggable build started with `--ez pythonCheck true`.
 - **A conversation is a session (implemented).** `chat` goes on with the session (S1.3) of the message before it when the
   model and the first message of the history are the same. So the system prompt keeps its time, the KV cache and the
   tool results are used again (S1.4), a reply reads only what is new, and it runs on the compiled model (S1.11). Any

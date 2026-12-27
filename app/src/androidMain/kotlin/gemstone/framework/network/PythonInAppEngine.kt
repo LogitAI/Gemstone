@@ -47,12 +47,14 @@ object PmpPythonBridge : PythonBridge {
  * generator is kept in a `__main__` global per reply and advanced one frame per `eval`, so frames stream as
  * they are produced; the generator is closed (releasing the model lease) however the flow ends.
  * [modelsDir] is the app's HF_HOME, and [quantization] the weight format of each model that needs one, by its
- * Hugging Face id. An assistant model that is downloaded is used where it is faster (`auto`). `configure` runs once, before the first call.
+ * Hugging Face id. An assistant model that is downloaded is used where it is faster (`auto`). [start] starts Python, and `configure` follows: once, before the
+ * first call, on that call's thread. Other calls wait for it.
  */
 class PythonInAppEngine(
     private val python: PythonBridge,
     private val modelsDir: String,
     private val quantization: Map<String, String> = emptyMap(),
+    private val start: () -> Unit = {},
 ) : InAppEngine {
     @Volatile private var configured = false
     private val lock = Any()
@@ -61,6 +63,7 @@ class PythonInAppEngine(
         if (configured) return
         synchronized(lock) {
             if (configured) return
+            start()
             val formats = JsonObject(quantization.mapValues { JsonPrimitive(it.value) })
             python.exec(
                 "import json\nimport gemstone_ondevice\n" +
@@ -73,6 +76,17 @@ class PythonInAppEngine(
     override suspend fun models(): List<ModelInfo> = withContext(Dispatchers.IO) {
         ensureConfigured()
         parseModels(python.eval("json.dumps(gemstone_ondevice.models())"))
+    }
+
+    override suspend fun prepare(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureConfigured()
+            python.exec("gemstone_ondevice.prepare(${literal(modelId)})")
+        }
+    }
+
+    override suspend fun releaseMemory(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { if (configured) python.exec("gemstone_ondevice.release_memory()") }  // else nothing is loaded
     }
 
     override suspend fun offers(): List<ModelOffer> = withContext(Dispatchers.IO) {

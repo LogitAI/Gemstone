@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from .kv_cache import cache_length, can_rewind, cache_memory_bytes, rewind
+from .kv_cache import cache_length, can_rewind, cache_memory_bytes, rewind, shorten
 from .models.config import time_prefix
 
 logger = logging.getLogger("gemstone.session")
@@ -158,6 +158,21 @@ class SessionKVCache:
             self.memory_bytes = cache_memory_bytes(self.past_key_values)
         return self.past_key_values
 
+    def shorten_to(self, budget: int) -> None:
+        """
+        Keep the first tokens only, as many as `budget` bytes hold: the next prompt begins with them, and the
+        system prompt and the tools come first. A cache that cannot be cut (`can_rewind`) stays whole.
+        """
+        held = self.seq_length()
+        if self.memory_bytes <= budget or held <= 1:
+            return
+        length = max(1, held * budget // self.memory_bytes)
+        if not can_rewind(self.past_key_values, length):
+            return
+        shorten(self.past_key_values, length)
+        self.token_ids = self.token_ids[:length]
+        self.memory_bytes = cache_memory_bytes(self.past_key_values)
+
 
 # The model catalogue lives in the registry (registry.CATALOGUE, SPEC S1.2).
 
@@ -245,8 +260,11 @@ class Session:
                 kv.clear()
 
     @classmethod
-    def enforce_kv_budget(cls) -> None:
-        """ Drop the oldest sessions' KV caches until total session KV memory fits `GEMSTONE_MAX_SESSION_KV_MEMORY`. """
+    def enforce_kv_budget(cls, current: Optional[SessionKVCache] = None) -> None:
+        """
+        Drop the oldest sessions' KV caches until total session KV memory fits `GEMSTONE_MAX_SESSION_KV_MEMORY`.
+        `current`, the one just used, is never dropped: if it is too large alone, it keeps its beginning.
+        """
         budget = max_session_kv_memory()
         if budget <= 0:
             return
@@ -255,8 +273,11 @@ class Session:
                 (s for s in cls.__sessions.values() if getattr(getattr(s, "kv_cache", None), "memory_bytes", 0) > 0),
                 key=lambda s: s.last_used,
             )
-        total = sum(s.kv_cache.memory_bytes for s in sessions)
-        while total > budget and sessions:
-            oldest = sessions.pop(0)
-            total -= oldest.kv_cache.memory_bytes
-            oldest.kv_cache.clear()
+        others = [s.kv_cache for s in sessions if s.kv_cache is not current]
+        total = sum(kv.memory_bytes for kv in others) + (current.memory_bytes if current is not None else 0)
+        while total > budget and others:
+            oldest = others.pop(0)
+            total -= oldest.memory_bytes
+            oldest.clear()
+        if current is not None and total > budget:
+            current.shorten_to(budget)

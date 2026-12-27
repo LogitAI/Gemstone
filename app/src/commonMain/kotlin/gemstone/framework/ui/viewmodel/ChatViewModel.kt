@@ -402,6 +402,7 @@ object ChatViewModel {
             val transport = ChatTransports.active
             if (transport.sessionId == null) {
                 run {
+                    AIModelViewModel.awaitDeviceModels()
                     AIModelViewModel.initializeModel(transport) {
                         AIModelViewModel.selectedAIModel = "Server Error"
                         AIModelViewModel.selectedAIModelDescription = "Server Not Available"

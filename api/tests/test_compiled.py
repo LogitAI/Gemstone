@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import kv_cache
 from api.src.main.kv_cache import (
-    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, static_cache, takes_static_cache,
+    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, shorten, static_cache, takes_static_cache,
 )
 from api.src.main.settings import SessionKVCache
 
@@ -116,6 +116,19 @@ def test_until_the_graphs_are_there_a_session_has_a_growing_cache(stand_in):
     assert replies == want[:3]
 
 
+def test_a_session_over_the_budget_goes_on_with_the_beginning_it_kept(stand_in, monkeypatch):
+    """ On both kinds of cache: the replies are those of a session without a limit. """
+    background = stand_in._compiled.torchnative_compile["background"]
+    for background.ready in (False, True):
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", "0")
+        want, whole = _talk(stand_in, GREEDY)
+        each = whole.memory_bytes // whole.seq_length()
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", str(each * 20))
+        got, kept = _talk(stand_in, GREEDY)
+        assert got == want
+        assert whole.seq_length() > 20 == kept.seq_length() == len(kept.token_ids)
+
+
 def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
     import torch
 
@@ -129,7 +142,9 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
         large = static_cache(model, 100, small)
         moving = growing_cache(model, large)
         assert cache_length(large) == cache_length(moving) == 6
-        assert cache_memory_bytes(large) == cache_memory_bytes(moving) == cache_memory_bytes(small) > 0
+        assert cache_memory_bytes(large) == cache_memory_bytes(small) > 0
+        size = lambda cache: cache.layers[0].keys.element_size()  # noqa: E731
+        assert cache_memory_bytes(large) * size(moving) == cache_memory_bytes(moving) * size(large)
         for cache in (large, moving):
             rewind(cache, 3)
             assert cache_length(cache) == 3
@@ -137,7 +152,27 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
         for cache in (large, moving):
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
-            assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+            near = 1e-3 if large.layers[0].keys.dtype == torch.float32 else 2e-2  # torchnative may keep float16
+            assert torch.allclose(got, want, atol=near) and int(got.argmax()) == int(want.argmax())
+
+
+def test_a_shortened_cache_goes_on_as_if_it_had_read_no_more(engine):
+    import torch
+
+    model, ids = engine.model, torch.tensor([[5, 6, 7, 8, 9, 10]])
+    with torch.no_grad():
+        want = model(torch.tensor([[5, 6, 7, 20, 21]]), use_cache=True).logits[:, -1]
+        preallocated = static_cache(model, 8)
+        model(ids, past_key_values=preallocated, use_cache=True)
+        for cache in (preallocated, growing_cache(model, preallocated)):
+            shorten(cache, 3)
+            assert cache_length(cache) == 3
+            if hasattr(cache, "torchnative_most"):  # its unused space is empty again
+                assert not cache.layers[0].keys[:, :, 3:].any() and cache.layers[0].keys[:, :, :3].any()
+            got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
+                        attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
+            near = 1e-3 if preallocated.layers[0].keys.dtype == torch.float32 else 2e-2  # torchnative may keep float16
+            assert torch.allclose(got, want, atol=near) and int(got.argmax()) == int(want.argmax())
 
 
 @pytest.mark.torchnative_only
@@ -206,6 +241,9 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
             with _Uncompiled(engine):
                 want = want or _reply(engine, list(ASK), **GREEDY)
             compiled = engine._compiled.torchnative_compile
+            if load == 2:  # at once: the reply waits for the graphs, and takes them
+                assert _reply(engine, list(ASK), **GREEDY) == want
+                assert compiled["background"].ready and compiled["engine"].stats["hit"] > 0
             assert compiled["background"].wait(300), compiled["background"].error
             assert len(list(graphs.iterdir())) == 1
             assert (compiled["engine"].stats["translate"] == 0) == (load == 2)
@@ -213,6 +251,41 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
                 assert _reply(engine, list(ASK), draft=draft, **GREEDY) == want
         finally:
             engine.close()
+
+
+@pytest.mark.parametrize("ends", ["ready", "compiles", "failed", "cancelled", "too long"])
+def test_a_reply_waits_for_kept_graphs_and_for_nothing_else(ends):
+    import threading
+    import time
+    from api.src.main.engine import Engine
+
+    looked, cancel = [], threading.Event()
+
+    class Background:
+        ready, error = False, None
+
+        def wait(self, timeout):
+            looked.append(timeout)
+            if len(looked) == 3:
+                self.ready = ends == "ready"
+                self.error = ValueError() if ends == "failed" else None
+                stats["translate"] = int(ends == "compiles")
+                if ends == "cancelled":
+                    cancel.set()
+            time.sleep(0.001)
+            return self.ready
+
+    stats, engine = {"translate": 0}, Engine.__new__(Engine)
+    engine._compiled = SimpleNamespace(torchnative_compile={"background": Background(), "engine": SimpleNamespace(stats=stats)})
+    engine._wait_for_kept_graphs(cancel)
+    assert not looked, "nothing was kept, so the graphs come from a compile"
+    engine._graphs_were_kept = True
+    engine._wait_for_kept_graphs(cancel, most=0.1 if ends == "too long" else 60)
+    assert len(looked) == 3 or ends == "too long" and len(looked) > 3
+    looked.clear()
+    cancel.clear()
+    engine._wait_for_kept_graphs(cancel, most=0)
+    assert bool(looked) == (ends == "cancelled"), "one wait for each load"
 
 
 def test_what_a_window_dropped_is_not_rewound_to(engine):
@@ -232,6 +305,35 @@ def test_what_a_window_dropped_is_not_rewound_to(engine):
     assert cache_length(made) == 10
     assert made.layers[0].keys[0, 0, :, 0].tolist() == [0.0] * 7 + [7.0, 8.0, 9.0] + [0.0] * 6
     assert can_rewind(made, 10) and not can_rewind(made, 9)
+
+
+@pytest.mark.torchnative_only
+def test_a_cache_in_float16_moves_between_both_kinds(engine):
+    """ torchnative keeps float32 keys and values in float16 (torchnative#638); a growing cache gets float32. """
+    import torch
+    from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer
+
+    half = pytest.importorskip("torchnative.compile.half")
+    from torchnative.compile import static_cache as new
+
+    config = engine.model.config
+    with torch.no_grad():
+        kept = new(config, 16, dtype=torch.float16)
+        engine.model(torch.tensor([[5, 6, 7, 8]]), past_key_values=kept, use_cache=True)
+        assert kv_cache._static_layers(kept)
+        assert cache_memory_bytes(kept) * 2 == cache_memory_bytes(growing_cache(engine.model, kept))
+        moving = growing_cache(engine.model, kept)
+        assert moving.layers[0].keys.dtype == torch.float32
+        engine.model(torch.tensor([[9]]), past_key_values=moving, use_cache=True)
+        shorten(kept, 2)
+        assert cache_length(kept) == 2 and kept.layers[0].keys.dtype == torch.float16
+    # From a window that kept its last tokens only, with a number that float16 has not.
+    window = DynamicSlidingWindowLayer(sliding_window=4)
+    window.update(*[torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 1e6]).view(1, 1, 6, 1)] * 2)
+    start, made = DynamicCache(), new(config, 16, dtype=torch.float16)
+    start.layers, made.layers = [window], [half.half_layer()(16)]
+    _copy_into(made, start, 6)
+    assert made.layers[0].keys[0, 0, :6, 0].tolist() == [0.0, 0.0, 0.0, 4.0, 5.0, 65504.0]
 
 
 @pytest.mark.real_model
