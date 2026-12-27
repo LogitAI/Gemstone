@@ -68,6 +68,21 @@ class PythonInAppEngineTest {
     }
 
     @Test
+    fun pythonStartsOnceBeforeTheFirstCallAndAModelIsPrepared() = runBlocking {
+        val python = FakePython(emptyList())
+        var starts = 0
+        val engine = PythonInAppEngine(python, "/data/hf", start = {
+            assertEquals(emptyList(), python.executed)
+            starts++
+        })
+        assertEquals(0, starts)
+        assertTrue(engine.prepare("x/big").isSuccess)
+        engine.models()
+        assertEquals(1, starts)
+        assertEquals("gemstone_ondevice.prepare(\"x/big\")", python.executed.last())
+    }
+
+    @Test
     fun theFormatOfAModelIsPassedByItsName() = runBlocking {
         val python = FakePython(emptyList())
         PythonInAppEngine(python, "/data/hf", mapOf("x/big" to "q4_0")).models()

@@ -12,6 +12,7 @@ classes and leases as the server, and they never touch the network:
   `<think>`, `</think>`, `<tool_call>...</tool_call>`, then `<EOS>`. The lease is released however the
   stream ends, including when the app stops reading and closes the generator. A model that is not on
   the device raises `LookupError`.
+- `prepare(model_id)` loads a model before its first message, and `release_memory()` unloads what is idle.
 - `pull(model_id)` downloads a model into the configured store with the same `HFStore.download` that
   `POST /api/pull` uses. It is the one call here that uses the network.
 - `configure(...)` sets the app's own model directory, residency limits, thread count, device and
@@ -144,6 +145,21 @@ def models(registry=None) -> List[dict]:
         if assistants:
             m.update(assistants=assistants, speculation=reg.speculation)
     return listed
+
+
+def prepare(model_id: str, registry=None) -> bool:
+    """
+    Load `model_id` ahead of its first message, so that the load and the reading of its kept graphs (SPEC S1.11)
+    do not fall into the first reply. False where it was not done (`Registry.prepare`): the first message loads it
+    then. It stays as long as after a message. Never downloads.
+    """
+    reg = _registry(registry)
+    return reg.prepare(reg.resolve(model_id))
+
+
+def release_memory(registry=None) -> bool:
+    """ Unload the models unless one is answering: the device runs short of memory, or the app is not in use. """
+    return _registry(registry).unload_idle()
 
 
 def offers(registry=None) -> List[dict]:

@@ -23,6 +23,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.seconds
 
 
 /** The server transport (S1.4); [ChatTransports.active] is the one in use (S3.1). */
@@ -251,6 +252,58 @@ object AIModelViewModel {
         } else {
             selectedAIModelDescription = selected.name
         }
+        prepareModel()
+    }
+
+    /** Before a message sent right after the start: which models the device has, once Python is up (SPEC S3.1). */
+    suspend fun awaitDeviceModels() {
+        if (ChatTransports.active is InAppChatTransport && availableAIModels.isEmpty()) applyCatalog(fetchCatalog())
+    }
+
+    /** How long the app keeps the model after it left the screen. */
+    internal var backgroundGrace = 30.seconds
+    private var leaving: Job? = null
+
+    /** The app is on the screen again: the model it gave back is loaded again before the next message. */
+    fun onForeground() {
+        leaving?.cancel()
+        leaving = null
+        prepareModel()
+    }
+
+    /** The app left the screen: after [backgroundGrace] it gives the memory of its model back. */
+    fun onBackground() {
+        leaving?.cancel()
+        leaving = ChatViewModel.runBlocking {
+            delay(backgroundGrace)
+            prepared = null
+            releaseMemory()
+        }
+    }
+
+    /** The device runs short of memory: the model goes, unless it is answering, and comes back with a message. */
+    fun onLowMemory() {
+        ChatViewModel.runBlocking { releaseMemory() }
+    }
+
+    private suspend fun releaseMemory() {
+        (ChatTransports.active as? InAppChatTransport)?.releaseMemory()
+    }
+
+    private var prepared: Pair<ChatTransport, String>? = null
+
+    /**
+     * Loads the model the next message goes to, once, while the user still types (SPEC S3.1). On a server, which
+     * others use too, nothing is loaded before it is asked for. A failure shows with the first message.
+     */
+    private fun prepareModel() {
+        val transport = ChatTransports.active as? InAppChatTransport ?: return
+        val id = selectedAIModelOrDefault
+        if (availableAIModels.none { it.id == id } || prepared == transport to id) return
+        prepared = transport to id
+        ChatViewModel.runBlocking {
+            transport.prepare(id).onFailure { println("WARNING: $id could not be loaded ahead: ${it.message}") }
+        }
     }
 
     fun selectAIModel(model: ModelInfo) {
@@ -261,6 +314,7 @@ object AIModelViewModel {
             ChatViewModel.runBlocking {
                 initializeModel(ChatTransports.active, model.id)
             }
+            prepareModel()
         }
     }
     fun deselectAIModel() {
@@ -270,6 +324,7 @@ object AIModelViewModel {
         ChatViewModel.runBlocking {
             initializeModel(ChatTransports.active)
         }
+        prepareModel()
     }
     suspend fun initializeModel(
         client: ChatTransport,
