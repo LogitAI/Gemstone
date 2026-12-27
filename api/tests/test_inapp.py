@@ -107,6 +107,18 @@ def test_a_stream_closed_early_releases_the_lease(setup):
     assert active(reg) == 0
 
 
+def test_a_prepared_model_is_loaded_free_and_used_by_the_first_message(setup):
+    reg = setup["registry"]
+    prepared = inapp.models(registry=reg)[0]["id"]
+    inapp.prepare(prepared, registry=reg)
+    assert not active(reg)
+    (resident,) = reg._residents.values()
+    list(inapp.chat(prepared, [], "Hi", registry=reg))
+    assert list(reg._residents.values()) == [resident]
+    with pytest.raises(LookupError):
+        inapp.prepare("gemma4:e4b", registry=reg)
+
+
 def test_a_model_not_on_the_device_is_refused_and_not_downloaded(setup):
     with pytest.raises(LookupError):
         list(inapp.chat(SMOL, [], "Hi", registry=setup["registry"]))

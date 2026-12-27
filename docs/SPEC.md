@@ -1246,6 +1246,14 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   `chat(model_id, history, message)` yields the WebSocket stream's frames (S1.4), ending with `<EOS>`,
   through the same registry and lease as the server; the lease is released however the stream ends. A
   model that is not on the device raises `LookupError`: nothing is downloaded.
+- **The model is loaded before the first message (implemented; agent proposal, not confirmed).** On the in-app transport
+  the app calls `inapp.prepare(model_id)` for the selected model, or the default one, once the model list is there and
+  whenever another model is selected. So the load and the reading of the kept graphs (S1.11) run while the user types.
+  The model then stays loaded as long as after a message (S1.14). A message sent earlier waits for the same load.
+- **The app starts Python with the first call (implemented on Android; agent proposal, not confirmed).** The in-app
+  transport is active from the first frame on, and a message sent before Python is up waits for it. A normal start
+  downloads nothing. The device checks of #42 (`load_check`, `model_check`), which download and load a model of
+  their own, run only in a debuggable build started with `--ez pythonCheck true`.
 - **A conversation is a session (implemented).** `chat` goes on with the session (S1.3) of the message before it when the
   model and the first message of the history are the same. So the system prompt keeps its time, the KV cache and the
   tool results are used again (S1.4), a reply reads only what is new, and it runs on the compiled model (S1.11). Any
