@@ -27,6 +27,7 @@ from . import registry as registry_module
 from . import security
 from .version import VERSION
 from .leases import LeasedStreamingResponse, acquire, once
+from .tool_calls import read_call
 from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, PromptTooLong, UnsupportedModel, alias_key, format_parameters,
                        in_catalogue, is_builtin_name, now_iso, parse_keep_alive)
 
@@ -102,7 +103,8 @@ class OutputParser:
     as `thinking` too, as Ollama does (#270).
     """
 
-    def __init__(self, think: Optional[bool]):
+    def __init__(self, think: Optional[bool], tools: Optional[list] = None):
+        self.tools = tools
         self.think = think is not False
         self.state = "content"
         self.buffer = ""
@@ -173,19 +175,11 @@ class OutputParser:
         if self.think:
             events.append(("thinking", text))
 
-    @staticmethod
-    def _tool_call(raw: str) -> tuple:
-        try:
-            call = json.loads(raw)
-            name = call["name"]
-            arguments = call.get("arguments", {})
-            if isinstance(arguments, str):
-                arguments = json.loads(arguments)
-            if not isinstance(name, str) or not isinstance(arguments, dict):
-                raise ValueError
-        except (ValueError, KeyError, TypeError):
+    def _tool_call(self, raw: str) -> tuple:
+        call = read_call(raw, self.tools)
+        if call is None:
             return ("content", TOOL + raw + TOOL_END)  # not a valid call: leave it as text
-        return ("tool_call", {"function": {"name": name, "arguments": arguments}})
+        return ("tool_call", {"function": {"name": call[0], "arguments": call[1]}})
 
 
 class StopFilter:
@@ -315,7 +309,7 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
     events, then ("done", stats). Releases the lease when it ends or is closed.
     """
     engine = lease.engine
-    parser = OutputParser(think)
+    parser = OutputParser(think, tools)
     stop_filter = StopFilter(stops)
     raw = []
     first_token = None
