@@ -23,7 +23,7 @@ from typing import Dict, Iterator, List, Optional, Union
 
 from . import registry as registry_module
 from .models.config import ChatHistory
-from .registry import DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, model_class_for, parse_bytes
+from .registry import DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
 
 
 EOS = "<EOS>"
@@ -70,7 +70,7 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
         weight_format = quantization.get(hf_id) if isinstance(quantization, dict) else quantization
         options = {"device": device, **({"quantization": weight_format} if weight_format else {})}
         return engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
-                      cache_dir=hub,
+                      cache_dir=hub, graphs_dir=graphs_dir(models_dir),
                       **{**assistant_options(hf_id, store, speculation), **options, **cls.engine_options})
 
     if threads is not None:

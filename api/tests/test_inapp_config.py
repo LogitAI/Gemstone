@@ -60,6 +60,7 @@ def test_a_chat_loads_from_the_apps_directory_with_the_configured_options(models
 
     assert frames[-1] == "<EOS>"
     [built] = engines.built
+    assert built["graphs_dir"] == str(models_dir / "gemstone" / "graphs")  # S1.11: in the app's own directory
     assert built["hf_id"] == QWEN
     assert built["cache_dir"] == str(models_dir / "hub")
     assert built["local_files_only"] is True

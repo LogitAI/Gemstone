@@ -156,6 +156,7 @@ class Engine:
         num_assistant_tokens: Optional[int] = None,
         speculation: str = "off",
         compiled: bool = True,
+        graphs_dir: Optional[str] = None,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -172,6 +173,8 @@ class Engine:
         `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
         request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
         `compiled=False` keeps torchnative from compiling the model for the exclusive path in the background.
+        `graphs_dir` is a folder that keeps the compiled graphs, so the next load of this model does not compile
+        again; None keeps none. It must be the application's own: torchnative trusts what is in it.
         """
         if speculation not in SPECULATION:
             raise ValueError(f"speculation must be one of {', '.join(SPECULATION)}, got {speculation!r}.")
@@ -236,7 +239,7 @@ class Engine:
 
         phases.mark("batching")
         if compiled and str(device) == "cpu":
-            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model)
+            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model, graphs_dir)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -568,12 +571,13 @@ class Engine:
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
 
 
-def _compile_in_background(model, assistant_model=None) -> tuple:
+def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
     uncompiled until the graphs are ready. PyTorch, and a torchnative without it, have none. The second
     value says whether it was compiled for the drafter too: for a DFlash one, and by a torchnative
-    before #623, it is not, and drafting takes the uncompiled model.
+    before #623, it is not, and drafting takes the uncompiled model. The graphs are kept in `graphs_dir`
+    where torchnative can (torchnative#639).
     """
     try:
         from torchnative.compile import in_background
@@ -581,10 +585,11 @@ def _compile_in_background(model, assistant_model=None) -> tuple:
         return None, False
     if not takes_static_cache(model):
         return None, False
-    if assistant_model is None or hasattr(assistant_model.config, "target_layer_ids") \
-            or "assistant_model" not in inspect.signature(in_background).parameters:
-        return in_background(model), False
-    return in_background(model, assistant_model=assistant_model), True
+    takes = inspect.signature(in_background).parameters
+    kept = {"cache_dir": graphs_dir} if graphs_dir is not None and "cache_dir" in takes else {}
+    if assistant_model is None or hasattr(assistant_model.config, "target_layer_ids") or "assistant_model" not in takes:
+        return in_background(model, **kept), False
+    return in_background(model, assistant_model=assistant_model, **kept), True
 
 
 def _assistant_kv(model, assistant_model):

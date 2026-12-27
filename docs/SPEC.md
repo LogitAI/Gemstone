@@ -344,6 +344,10 @@ Implemented (#84), `api/src/main/engine.py`:
   arguments (drafting), an architecture without a plain static cache for every layer (Mamba,
   and sliding windows on a torchnative without `static_cache`) and a torchnative without `in_background` run uncompiled as before. PyTorch and
   the batched path are not affected.
+- The compiled graphs are kept in `$HF_HOME/gemstone/graphs` (the app: the same place in its own models
+  directory), so the next load of a model reads them instead of compiling, where torchnative can (torchnative#639).
+  They are made again when the model, the drafter, torchnative, transformers or the number of threads is another,
+  and when the file is damaged; the replies are the same. `Engine(graphs_dir=None)`, the default, keeps none.
 - A request that sets no limit (`max_new_tokens <= 0`, the default of the app, Ollama and OpenAI
   entry points) means "as many as fit". When it can batch, its budget is
   `min(context length, kv_cache_tokens) - prompt length`, so default requests batch (#111) instead
