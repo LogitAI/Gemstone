@@ -735,6 +735,15 @@ def device_memory() -> Optional[int]:
             return None
 
 
+def available_memory() -> Optional[int]:
+    """ The bytes a program can still take without others being closed, or None where this is not known. """
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
 def assistants_of(hf_id: str) -> Tuple[AssistantEntry, ...]:
     """ The `ASSISTANTS` of a target that this device takes. """
     phone = sys.platform in ("android", "ios")
@@ -1041,6 +1050,39 @@ class Registry:
             self._cond.notify_all()
         self._close(evicted, "EVICTED")
         return Lease(r, time.perf_counter() - start)
+
+    def prepare(self, hf_id: str) -> bool:
+        """
+        Load `hf_id` ahead of its first request, and say whether it is resident now. Only a model in the store, on a
+        device with the memory its offer asks for (`OFFERS`) and with its weights' size available. It gives way to a
+        request: while one runs or a model loads, it does nothing.
+        """
+        with self._cond:
+            if hf_id in self._residents:
+                return True
+            if self._loading or any(r.active for r in self._residents.values()):
+                return False
+        info = self.store.get(hf_id)
+        if info is None:
+            return False
+        needed = estimate_memory(info)
+        assistant = assistant_for(hf_id, self.store, self.speculation)
+        if assistant is not None:
+            needed += estimate_memory(self.store.get(assistant.hf_id))
+        least = next((o.memory for o in OFFERS if o.hf_id == hf_id), 0)
+        total, available = device_memory(), available_memory()
+        if (total is not None and total < least) or (available is not None and available < needed):
+            print("INFO:     Model", hf_id, "is loaded with its first message: not enough free memory to do it before")
+            return False
+        self.release(self.acquire(hf_id, DEFAULT_KEEP_ALIVE, False))
+        return True
+
+    def unload_idle(self) -> bool:
+        """ Unload the models no request uses, without waiting for the others. False if there was none. """
+        with self._cond:
+            idle = [self._detach_locked(r) for r in list(self._residents.values()) if r.active == 0]
+        self._close(idle)
+        return bool(idle)
 
     def release(self, lease: Lease, keep_alive: Optional[float] = None) -> None:
         """ End a request's hold; the model then lives for its keep_alive. """
