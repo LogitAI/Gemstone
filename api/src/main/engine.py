@@ -537,7 +537,7 @@ class Engine:
                         if sequences is not None and past is not None:
                             session_kv.store(self.model_id, sequences[0].tolist(), past)
                             from .settings import Session
-                            Session.enforce_kv_budget()
+                            Session.enforce_kv_budget(session_kv)
                 except BaseException as e:  # re-raised in the consumer
                     if session_kv is not None:
                         session_kv.clear()

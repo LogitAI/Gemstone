@@ -13,7 +13,7 @@ import pytest
 
 from api.src.main import kv_cache
 from api.src.main.kv_cache import (
-    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, static_cache, takes_static_cache,
+    _copy_into, cache_length, cache_memory_bytes, can_rewind, growing_cache, rewind, shorten, static_cache, takes_static_cache,
 )
 from api.src.main.settings import SessionKVCache
 
@@ -116,6 +116,19 @@ def test_until_the_graphs_are_there_a_session_has_a_growing_cache(stand_in):
     assert replies == want[:3]
 
 
+def test_a_session_over_the_budget_goes_on_with_the_beginning_it_kept(stand_in, monkeypatch):
+    """ On both kinds of cache: the replies are those of a session without a limit. """
+    background = stand_in._compiled.torchnative_compile["background"]
+    for background.ready in (False, True):
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", "0")
+        want, whole = _talk(stand_in, GREEDY)
+        each = whole.memory_bytes // whole.seq_length()
+        monkeypatch.setenv("GEMSTONE_MAX_SESSION_KV_MEMORY", str(each * 20))
+        got, kept = _talk(stand_in, GREEDY)
+        assert got == want
+        assert whole.seq_length() > 20 == kept.seq_length() == len(kept.token_ids)
+
+
 def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
     import torch
 
@@ -135,6 +148,24 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
             assert cache_length(cache) == 3
         want = model(torch.tensor([[5, 6, 7, 20, 21]]), use_cache=True).logits[:, -1]
         for cache in (large, moving):
+            got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
+                        attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
+            assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+
+
+def test_a_shortened_cache_goes_on_as_if_it_had_read_no_more(engine):
+    import torch
+
+    model, ids = engine.model, torch.tensor([[5, 6, 7, 8, 9, 10]])
+    with torch.no_grad():
+        want = model(torch.tensor([[5, 6, 7, 20, 21]]), use_cache=True).logits[:, -1]
+        preallocated = static_cache(model, 8)
+        model(ids, past_key_values=preallocated, use_cache=True)
+        for cache in (preallocated, growing_cache(model, preallocated)):
+            shorten(cache, 3)
+            assert cache_length(cache) == 3
+            if hasattr(cache, "torchnative_most"):  # its unused space is empty again
+                assert not cache.layers[0].keys[:, :, 3:].any() and cache.layers[0].keys[:, :, :3].any()
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
             assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())

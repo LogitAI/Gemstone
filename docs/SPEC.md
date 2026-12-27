@@ -127,7 +127,9 @@ which a template writes at its end, are the same tokens in every conversation; i
 across turns of the same session. A session's KV cache is freed when the session closes or expires
 (S1.3), when its model is unloaded or evicted (S1.14), and from the least recently used session
 first when the total bytes of all sessions' KV caches exceed `GEMSTONE_MAX_SESSION_KV_MEMORY`
-(default `512MB`; `0` disables the cap).
+(default `512MB`; `0` disables the cap). The session just used is not dropped: if its cache alone is larger, it keeps
+the first tokens that fit, which the next prompt begins with, the system prompt and the tools first.
+A cache whose sliding window is full cannot be cut and stays whole.
 
 A model that must be fetched but cannot be (the machine is offline, or the download fails) closes
 the socket with code `1011` and a reason of at most 123 bytes that names the model, says whether
