@@ -169,7 +169,7 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
   the tool finishes; the client's history keeps only the `<cached_result:<call id>>` placeholder.
   `get_cache_data(tool_call_cache_id)` (default tool, `utils/cache.py`) returns the cached result,
   or `Cache '<id>' not found`, so a later turn answers from an earlier result without calling the
-  original tool again. The Qwen3 system prompt tells the model to check the cache first. The cache
+  original tool again. The Qwen3 system prompt for replies without thinking tells the model to check the cache first. The cache
   is passed to `BaseModel.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
   session closes. It lives in memory only and is not shared between sessions.
 - Call ids are `call_<YYYYmmddHHMMSS>_<8 hex>`, unique even within one second (the former
@@ -194,6 +194,7 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
 | `qwen3` (default) | `Qwen/Qwen3-0.6B` (Hugging Face, safetensors) | 40 960 | yes |
 
 Each model carries its own system prompt and sampling defaults, and runs on the engine of S1.11.
+Qwen3 has two: a short one for thinking, its default, and a longer one for `enable_thinking=False` or a user's `/no_think`.
 The registry maps a Hugging Face id to its model class (`registry.model_class_for`): a catalogue
 model's weights get its Gemstone class; any other Hugging Face id gets a plain `BaseModel` subclass
 with no tools and the base sampling defaults.
