@@ -56,11 +56,16 @@ class ChatHistory(list):
                     raise ValueError("Each item must be a dictionary with 'role' and 'content' keys or a Message object. But got: " + str(item))
 
     def create_prompt(self, system_prompt: str, user_prompt: str = ""):
+        """
+        The messages of a request. The time is a system message of its own, after the model's: a chat template
+        writes the tools between the two, so all that is the same in every conversation comes first (SPEC S1.4).
+        """
         prefix = self.time_prefix if self.time_prefix is not None else time_prefix()
         return [
+            *([{'role': "system", 'content': system_prompt}] if system_prompt else []),
             {
                 'role': "system",
-                'content': prefix + system_prompt
+                'content': prefix
             },
             *self,
             {

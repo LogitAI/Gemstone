@@ -17,6 +17,7 @@ import gemstone.framework.network.DownloadPlan
 import gemstone.framework.network.InAppChatTransport
 import gemstone.framework.network.InAppEngine
 import gemstone.framework.network.ModelInfo
+import gemstone.framework.network.ModelOffer
 import gemstone.framework.ui.compose.screen.chat.SideScreen
 import gemstone.framework.ui.compose.screen.settings.RemoveModelDialog
 import gemstone.framework.ui.compose.theme.GemstoneTheme
@@ -44,6 +45,11 @@ class ModelManagementTest {
             if (stored) listOf(ModelInfo("org/big", "Big", "", downloaded = true)) else emptyList()
 
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
+
+        override suspend fun offers(): List<ModelOffer> = listOf(
+            ModelOffer("org/big", "Big", "", 3_530_000_000, 7_000_000_000, true),
+            ModelOffer("org/huge", "Huge", "", 60_000_000_000, 64_000_000_000, false),
+        ).filter { it.id != "org/big" || !stored }
 
         override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = when (modelId) {
             "org/big" -> Result.success(DownloadPlan("org/big", 3_530_000_000, 3_530_000_000, 20_000_000_000, stored))
@@ -81,6 +87,20 @@ class ModelManagementTest {
         onNode(hasSetTextAction()).performTextReplacement(name)
         waitForText("Check the size")
         onNodeWithText("Check the size").performClick()
+    }
+
+    @Test
+    fun anOfferIsCheckedByAButtonAndMarkedWithoutEnoughMemory() = runComposeUiTest {
+        val engine = Engine()
+        ChatTransports.active = InAppChatTransport(engine)
+        setContent {
+            GemstoneTheme { Column(Modifier.size(400.dp, 800.dp)) { SideScreen(sideBarMode = false) } }
+        }
+        onNodeWithContentDescription("Model Settings").performClick()
+        waitForText("Huge needs 64.0 GB of memory, more than there is")
+        onNodeWithText("Big: 3.5 GB to download, needs 7.0 GB of memory").performClick()
+        waitForText("org/big: 3.5 GB to download, 20.0 GB free")
+        assertEquals(0, engine.pulls)
     }
 
     @Test

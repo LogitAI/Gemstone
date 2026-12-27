@@ -95,6 +95,9 @@ interface InAppEngine {
     /** The reply to [message] after [history], one protocol message per element, ending with `<EOS>`. */
     fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String>
 
+    /** The models the app proposes for a download (`inapp.offers`). Uses no network. */
+    suspend fun offers(): List<ModelOffer> = emptyList()
+
     /** What [pull] would download, and the free space (`inapp.pull_plan`). Uses the network. */
     suspend fun pullPlan(modelId: String): Result<DownloadPlan>
 
@@ -125,6 +128,9 @@ class InAppChatTransport(private val engine: InAppEngine) : ChatTransport {
 
     /** The models stored on the device. */
     suspend fun models(): List<ModelInfo> = engine.models()
+
+    /** The models the app proposes for a download. */
+    suspend fun offers(): List<ModelOffer> = engine.offers()
 
     /** What [pull] would download, and the free space. */
     suspend fun pullPlan(modelId: String): Result<DownloadPlan> = engine.pullPlan(modelId)
