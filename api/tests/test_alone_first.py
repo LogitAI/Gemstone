@@ -10,6 +10,7 @@ import pytest
 
 from api.src.main import engine as engine_module, prefix_cache
 
+from .conftest import capability_skip_reason
 from .test_gemma4_assistant import make_target
 from .test_prefix_cache import PART, small_llama, words
 
@@ -19,6 +20,9 @@ LENGTH = 40
 
 @pytest.fixture(params=["llama", "gemma4"])
 def small(request, tmp_path, monkeypatch):
+    reason = capability_skip_reason("gemma4") if request.param == "gemma4" else None
+    if reason:
+        pytest.skip(reason)
     import torch
 
     monkeypatch.setattr(prefix_cache, "PART", PART)
