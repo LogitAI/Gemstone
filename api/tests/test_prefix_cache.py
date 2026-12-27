@@ -14,6 +14,7 @@ from api.src.main import engine as engine_module, prefix_cache, security
 from api.src.main.kv_cache import cache_length
 from api.src.main.prefix_cache import PrefixCaches
 
+from .conftest import capability_skip_reason
 from .test_gemma4_assistant import make_target, save_model
 
 PART = 16
@@ -111,7 +112,7 @@ def test_a_client_that_leaves_while_its_prompt_is_read_stops_it(small):
     assert ask(small, text) == want
 
 
-def test_a_prompt_of_which_nothing_may_be_kept_is_read_in_one_go(small, tmp_path, monkeypatch):
+def test_a_prompt_of_which_nothing_may_be_kept_is_read_in_one_go(small):
     text = words(small, 100, 1)
     ask(small, text, owner=None)
     assert small.read[0] > 5 * PART and small._prefixes.memory_bytes == 0  # nobody's
@@ -120,6 +121,15 @@ def test_a_prompt_of_which_nothing_may_be_kept_is_read_in_one_go(small, tmp_path
         ask(small, text)
         assert small.read[0] > 5 * PART and small._prefixes.memory_bytes == 0
 
+
+@pytest.fixture
+def needs_gemma4():
+    reason = capability_skip_reason("gemma4")
+    if reason:
+        pytest.skip(reason)
+
+
+def test_a_prompt_that_a_sliding_window_would_cut_is_read_in_one_go(needs_gemma4, tmp_path, monkeypatch):
     gemma = load(make_target(tmp_path / "gemma"), monkeypatch)
     window = gemma.model.config.get_text_config().sliding_window
     long, short = words(gemma, window + 3 * PART, 1), words(gemma, 3 * PART, 1)
@@ -160,7 +170,7 @@ def test_a_phone_keeps_little_and_nothing_when_its_memory_is_short(pool, monkeyp
     assert settings.prefix_kv_memory() == settings.prefix_caches() == 0
 
 
-def test_a_model_with_a_sliding_window_answers_the_same_after_other_prompts(tmp_path, monkeypatch):
+def test_a_model_with_a_sliding_window_answers_the_same_after_other_prompts(needs_gemma4, tmp_path, monkeypatch):
     """ Its cache may have lost what a cut would need. Then it is read whole, and the cache itself says so. """
     gemma = load(make_target(tmp_path / "model"), monkeypatch)
     begin, one, two = words(gemma, 100, 1), words(gemma, 30, 2), words(gemma, 45, 3)
