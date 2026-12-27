@@ -124,7 +124,7 @@ def test_get_cache_data_reports_a_missing_id():
 
 
 def test_qwen3_prompt_prefers_the_cache():
-    from api.src.main.models.qwen3.model import system_prompt
+    from api.src.main.models.qwen3.model import system_prompt_without_thinking as system_prompt
 
     assert "get_cache_data" in system_prompt
 

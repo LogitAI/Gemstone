@@ -9,8 +9,16 @@ model_id = "Qwen/Qwen3-0.6B"
 context_length = 40960  # Set context length to 40960 tokens (max 40960)
 
 
-# Prompt setting
+# Prompt setting: a phone reads it before the first word of a conversation, so it is short. For thinking, Qwen3's default.
 system_prompt = \
+"""You are Qwen, a professional AI assistant created by Alibaba Cloud. Your knowledge ends in January 2025.
+- Always answer in the user's language, politely and accurately.
+- For weather, exchange rates, holidays, calculations, news and web pages, always call the matching tool first. Never make up its result.
+- When you do not know something, call search_web.
+- Weeks run from Monday to Sunday."""
+
+# Without thinking the model calls fewer tools on the short one, and makes their results up.
+system_prompt_without_thinking = \
 """You are Qwen, a professional AI assistant created by Alibaba Cloud. You are designed to provide expert-level assistance across various domains while maintaining the highest standards of professionalism and accuracy.
 
 CORE IDENTITY:
@@ -45,6 +53,17 @@ Earlier tool results appear in the conversation as `<cached_result:ID>`. Before 
 Remember: Your role is to be a reliable, knowledgeable professional assistant who thinks carefully before responding and actively seeks current information when needed."""
 logging.getLogger("gemstone.model").debug("Use default system prompt - %s", system_prompt)
 
+default_prompt = system_prompt  # `chat` has a parameter of that name
+
+
+def thinks(chat_history, user_prompt: str, chat_template_kwargs: Optional[dict] = None) -> bool:
+    """ Whether Qwen3 thinks before this reply: not with `enable_thinking=False`, nor after a user's `/no_think`. """
+    if (chat_template_kwargs or {}).get("enable_thinking") is False:
+        return False
+    said = [m.get("content") or "" for m in chat_history if m.get("role") == "user"] + [user_prompt]
+    switches = [word for text in said for word in text.split() if word in ("/think", "/no_think")]
+    return not switches or switches[-1] == "/think"
+
 
 class Qwen3Model(BaseModel):
     """
@@ -59,7 +78,7 @@ class Qwen3Model(BaseModel):
         self,
         chat_history: ChatHistory,
         user_prompt: str,
-        system_prompt: str = system_prompt,
+        system_prompt: Optional[str] = None,
         tools: Optional[List[Dict[str, str]]] = None,
         temperature: float = 0.6,
         top_p: float = 0.95,
@@ -72,6 +91,9 @@ class Qwen3Model(BaseModel):
         print_output: bool = False,
         **kwargs
     ) -> Union[Generator[str, None, None], str]:
+        if system_prompt is None:
+            thinking = thinks(chat_history, user_prompt, kwargs.get("chat_template_kwargs"))
+            system_prompt = default_prompt if thinking else system_prompt_without_thinking
         return super().chat(
             chat_history=chat_history,
             user_prompt=user_prompt,
