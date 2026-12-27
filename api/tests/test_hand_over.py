@@ -82,18 +82,41 @@ def meet(pair):
 @pytest.mark.parametrize("kind", REQUESTS)
 @pytest.mark.parametrize("after, right", [(1, None), (3, "random weights"), (4, [2, 0, 5, 1, 3])])
 def test_neither_reply_changes_and_the_second_does_not_wait(pair, meet, monkeypatch, kind, after, right):
+    """
+    The order is that of the batch's steps. When the reading threads get their turn says nothing: so the first
+    reply goes on only when the second request is there too, which never happens if that waits for the first.
+    """
     request = REQUESTS[kind]
     plain = run(pair, LONG, monkeypatch, True, max_new_tokens=LENGTH, **request)
     assert plain[0] == "".join(ask(pair, LONG, **request)) and len(plain[2]) == LENGTH
     short = "".join(ask(pair, SHORT, temperature=0, max_new_tokens=6))
     if right != "random weights":
         oracle(pair, monkeypatch, plain[1], plain[2], right)
+    joined, steps, both, manager = [], [], threading.Event(), pair._batcher.manager
+    add_request, get_result = manager.add_request, manager.get_result
+
+    def add(**request):
+        joined.append(request["request_id"])
+        if len(joined) == 2:
+            both.set()
+        assert both.wait(20), "the second request waits for the whole reply of the first"
+        return add_request(**request)
+
+    def get(*args, **kwargs):
+        result = get_result(*args, **kwargs)
+        if result is not None:
+            steps.append(result.request_id)
+        return result
+
+    monkeypatch.setattr(manager, "add_request", add)
+    monkeypatch.setattr(manager, "get_result", get)
 
     assert meet(after, request) == (plain[0], short)
 
     assert meet.blocks == after  # not one block was drafted once the other request was there
-    last_of_second = len(meet.order) - 1 - meet.order[::-1].index("second")
-    assert "first" in meet.order[last_of_second:]
+    last = {request: len(steps) - 1 - steps[::-1].index(request) for request in joined}
+    first, second = sorted(joined, key=steps.count, reverse=True)
+    assert last[second] < last[first]
 
 
 def test_a_request_without_a_seed_keeps_its_own(pair, meet, monkeypatch):

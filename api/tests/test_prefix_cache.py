@@ -81,8 +81,8 @@ def test_the_answer_and_its_bits_are_those_of_an_empty_cache(small):
 def test_a_sampled_answer_is_the_same_too(small):
     begin, end = words(small, 100, 1), words(small, 20, 2)
     settings = dict(temperature=0.9, top_p=0.95, seed=7, max_new_tokens=12)
-    want = ask(small, begin + ' ' + end, owner=None, **settings)
-    assert small._prefixes.memory_bytes == 0  # nobody's prompt is not kept
+    want = ask(small, begin + ' ' + end, **settings)
+    small._prefixes.clear()
     ask(small, begin)
     assert ask(small, begin + ' ' + end, **settings) == want
     assert ask(small, begin + ' ' + end, **settings) == want  # the very same prompt again
@@ -109,6 +109,55 @@ def test_a_client_that_leaves_while_its_prompt_is_read_stops_it(small):
     assert small.read[0] == PART and sum(small.read[:-7]) <= 200 + PART - read_so_far  # what was read is kept
     small._prefixes.clear()
     assert ask(small, text) == want
+
+
+def test_a_prompt_of_which_nothing_may_be_kept_is_read_in_one_go(small, tmp_path, monkeypatch):
+    text = words(small, 100, 1)
+    ask(small, text, owner=None)
+    assert small.read[0] > 5 * PART and small._prefixes.memory_bytes == 0  # nobody's
+    for setting in (dict(budget=0), dict(budget=1 << 30, most=0)):
+        small._prefixes = PrefixCaches(**setting)
+        ask(small, text)
+        assert small.read[0] > 5 * PART and small._prefixes.memory_bytes == 0
+
+    gemma = load(make_target(tmp_path / "gemma"), monkeypatch)
+    window = gemma.model.config.get_text_config().sliding_window
+    long, short = words(gemma, window + 3 * PART, 1), words(gemma, 3 * PART, 1)
+    ask(gemma, long)
+    assert gemma.read[0] > window and gemma._prefixes.memory_bytes == 0
+    if 3 * PART + 20 < window:
+        ask(gemma, short)
+        assert gemma.read[0] == PART and gemma._prefixes.memory_bytes > 0
+
+
+def test_low_memory_drops_the_prompts_also_of_a_model_that_answers(small):
+    from api.src.main import inapp, registry
+
+    reg = registry.Registry(loader=lambda hf_id: small, store=None, close=lambda engine: None)
+    ask(small, words(small, 100, 1))
+    with reg._cond:
+        reg._residents["m"] = registry.Resident("m", small, None, active=1)
+    assert small._prefixes.memory_bytes > 0
+    assert inapp.release_memory(reg) is False
+    assert small._prefixes.memory_bytes == 0
+
+
+def test_a_phone_keeps_little_and_nothing_when_its_memory_is_short(pool, monkeypatch):
+    from api.src.main import registry, settings
+
+    for name in ("GEMSTONE_PREFIX_KV_MEMORY", "GEMSTONE_PREFIX_CACHES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(registry, "device_memory", lambda: 8_000_000_000)
+    assert (settings.prefix_kv_memory(), settings.prefix_caches()) == (1_000_000_000, 4)
+    monkeypatch.setattr(registry, "on_phone", lambda: True)
+    assert (settings.prefix_kv_memory(), settings.prefix_caches()) == (256_000_000, 1)
+    for available, kept in ((prefix_cache.PHONE_FLOOR - 1, 0), (prefix_cache.PHONE_FLOOR, 160)):
+        monkeypatch.setattr(registry, "available_memory", lambda: available)
+        pool.keep("a", list(range(20)), False, Cache(20))
+        assert pool.memory_bytes == kept
+    monkeypatch.setenv("GEMSTONE_PREFIX_KV_MEMORY", "0")
+    monkeypatch.setenv("GEMSTONE_PREFIX_CACHES", "0")
+    assert settings.prefix_kv_memory() == settings.prefix_caches() == 0
 
 
 def test_a_model_with_a_sliding_window_answers_the_same_after_other_prompts(tmp_path, monkeypatch):

@@ -170,6 +170,14 @@ def can_rewind(cache, length: int) -> bool:
     return True
 
 
+def stays_whole(model, length: int) -> bool:
+    """ Whether a growing cache of `model` can still be cut anywhere once it holds `length` tokens (`can_rewind`). """
+    from transformers.cache_utils import DynamicCache
+
+    windows = (getattr(layer, "sliding_window", None) for layer in DynamicCache(config=model.config).layers)
+    return all(not window or length < window for window in windows)
+
+
 def cache_memory_bytes(cache) -> int:
     """ Bytes of the tokens the cache holds. The unused space of a preallocated one is not backed by memory. """
     static, total = _static_layers(cache), 0
