@@ -90,15 +90,28 @@ def session_ttl() -> float:
         return DEFAULT_SESSION_TTL
 
 
-def max_session_kv_memory() -> int:
-    value = os.environ.get("GEMSTONE_MAX_SESSION_KV_MEMORY")
+def _memory_setting(name: str, default: int) -> int:
+    value = os.environ.get(name)
     if value is None or not value.strip():
-        return DEFAULT_MAX_SESSION_KV_MEMORY
+        return default
     from .registry import parse_bytes
     try:
         return max(0, parse_bytes(value))
     except ValueError:
-        return DEFAULT_MAX_SESSION_KV_MEMORY
+        return default
+
+
+def max_session_kv_memory() -> int:
+    return _memory_setting("GEMSTONE_MAX_SESSION_KV_MEMORY", DEFAULT_MAX_SESSION_KV_MEMORY)
+
+
+def prefix_kv_memory() -> int:
+    """
+    The most one engine keeps of prompts it has read, for the next request that begins the same (S1.12): an eighth of
+    the machine's memory, at most 2 GB. 0 keeps nothing. (Agent proposal, not confirmed.)
+    """
+    from .registry import device_memory
+    return _memory_setting("GEMSTONE_PREFIX_KV_MEMORY", min(2_000_000_000, (device_memory() or 8_000_000_000) // 8))
 
 
 class SessionKVCache:

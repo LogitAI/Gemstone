@@ -22,6 +22,7 @@ from pydantic import BaseModel as Schema, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import registry as registry_module
+from . import security
 from .leases import LeasedStreamingResponse, acquire, once
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
 
@@ -278,7 +279,7 @@ class Generation:
     """
 
     def __init__(self, engine, messages, tools, parameters: Dict[str, Any], stops: List[str],
-                 template_kwargs: Optional[Dict[str, Any]] = None):
+                 template_kwargs: Optional[Dict[str, Any]] = None, owner: Optional[str] = None):
         self.engine, self.messages, self.tools = engine, messages, tools
         self.template_kwargs = template_kwargs or {}
         extra = dict(chat_template_kwargs=self.template_kwargs) if self.template_kwargs else {}
@@ -286,7 +287,7 @@ class Generation:
         self.cancel = threading.Event()
         self.settled: Dict[str, Any] = {}  # the engine puts the limit in force here, the room of the context included
         self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, settled=self.settled,
-                                            **extra, **parameters)
+                                            prefix_owner=owner, **extra, **parameters)
         self.parser = OutputParser(parse_tools=bool(tools))
         self.stopper = _StopMatcher(stops)
         self.raw: List[str] = []
@@ -440,18 +441,20 @@ async def _chat_completions(request: Request):
         raise APIError(503, str(e), type="server_error", code="model_unavailable")
     release = once(lambda: registry.release(lease))
     try:
-        return await _complete(req, lease, release, messages, tools, derived.get("parameters") or {})
+        return await _complete(req, lease, release, messages, tools, derived.get("parameters") or {},
+                               security.owner_of(request.headers))
     except BaseException:
         release()
         raise
 
 
-async def _complete(req: ChatCompletionRequest, lease, release, messages, tools, derived: Dict[str, Any]):
+async def _complete(req: ChatCompletionRequest, lease, release, messages, tools, derived: Dict[str, Any],
+                    owner: str):
     """
     Run the completion on the leased model. `release` runs exactly once: before a non-streaming or
     failed reply returns, or, for a stream, once the response is done with however it ends (#93).
     `derived` holds a derived model's Ollama parameters, which sit between the model's defaults
-    and the request's own values.
+    and the request's own values. `owner` stands for the client's API key (`prefix_owner` of the engine).
     """
     model, engine = lease.model, lease.engine
 
@@ -467,7 +470,7 @@ async def _complete(req: ChatCompletionRequest, lease, release, messages, tools,
         parameters["seed"] = req.seed
     stops = [req.stop] if isinstance(req.stop, str) else list(req.stop or derived.get("stop") or [])
 
-    generation = Generation(engine, messages, tools, parameters, stops, _template_kwargs(req))
+    generation = Generation(engine, messages, tools, parameters, stops, _template_kwargs(req), owner)
 
     def finish():
         try:

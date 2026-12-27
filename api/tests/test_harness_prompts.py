@@ -54,7 +54,7 @@ class Scripted(FakeEngine):
     given: list
 
     def __call__(self, messages, tools=None, **kwargs):
-        kept = {k: v for k, v in kwargs.items() if k not in ("cancel", "session_kv", "settled")}
+        kept = {k: v for k, v in kwargs.items() if k not in ("cancel", "session_kv", "settled", "prefix_owner")}
         self.given.append(copy.deepcopy(dict(messages=messages, tools=tools, session_kv=kwargs.get("session_kv") is not None, **kept)))
         reply = self.script.pop(0)
         if reply == "cached":
