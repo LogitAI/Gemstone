@@ -72,9 +72,12 @@ def test_a_conversation_keeps_its_time_and_its_kv_cache_from_one_message_to_the_
 
 
 @pytest.mark.parametrize("history", [[], [{"role": "user", "content": "Another"}, {"role": "assistant", "content": "One"}]])
-def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(setup, history):
+def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(setup, history, monkeypatch):
+    from api.src.main import settings
     from api.src.main.settings import Session
 
+    times = iter(("Monday. ", "Tuesday. "))
+    monkeypatch.setattr(settings, "time_prefix", lambda: next(times))
     reg = setup["registry"]
     list(inapp.chat(QWEN, [], "Hi", registry=reg))
     last = inapp._talk["id"]
@@ -198,3 +201,14 @@ def test_pull_steps_report_the_files_and_delete_removes_the_model(setup):
     assert SMOL not in {m["hf_id"] for m in inapp.models(reg)}
     with pytest.raises(LookupError):
         inapp.delete(SMOL, registry=reg)
+
+
+def test_the_time_a_conversation_names_is_one_short_line():
+    from datetime import datetime, timedelta, timezone
+    from api.src.main.models.config import time_prefix
+
+    now = datetime(2026, 12, 27, 22, 52, 46, 688791, tzinfo=timezone(timedelta(hours=9), "KST"))
+    text, here = time_prefix(now), now.astimezone()  # in the zone of the machine the test runs on
+    assert text.startswith(f"The user's local time is {here:%Y-%m-%d %H:%M} ") and "688791" not in text
+    named = text[text.rindex("UTC") + 3:text.index(")")]
+    assert datetime.strptime(f"{here:%Y-%m-%d %H:%M} {named}", "%Y-%m-%d %H:%M %z") == now.replace(second=0, microsecond=0)
