@@ -1265,7 +1265,11 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
     before Python starts, to the number of cores faster than the slowest kind, four at most; a value already set wins.
   - `device` (`cpu` by default, or `cuda`, `cuda:<index>`, `mps`) and `quantization` (a weight format,
     S1.16, for every model, or `{Hugging Face id: format}` for the models that need one): the engine options
-    (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty, so every model loads as it is.
+    (S1.17). `PythonInAppEngine(quantization = ...)` passes such a map; the app's is empty.
+    Without a format from the app, a catalogue model on the CPU with torchnative takes its own `app_format`: `q8_0` for Qwen3-0.6B (leader,
+    2026-12-27). `{id: None}` keeps the weights as they are. Every other model, and the server, loads weights as they are.
+    On 42 questions (English, Korean, tool calls; greedy, no thinking) `q8_0` got the same 27 right as bfloat16, at about 27 tokens a
+    second against 10 to 15 (Mac, 4 threads); `q4_0` got 20 at about 30.
   - `speculation` (S1.18): the app passes `auto`. A model class's own options still win, as on the server.
 
   A malformed value raises `ValueError` naming the setting, and nothing changes. A later `configure`

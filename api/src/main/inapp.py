@@ -23,7 +23,7 @@ from typing import Dict, Iterator, List, Optional, Union
 
 from . import registry as registry_module
 from .models.config import ChatHistory
-from .registry import DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
+from .registry import CATALOGUE, DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
 
 
 EOS = "<EOS>"
@@ -35,14 +35,14 @@ _talk: dict = {}  # the conversation the app is in: its session's `id`, `model` 
 
 def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, None] = None,
               max_loaded: int = 1, threads: Optional[int] = None, device: Optional[str] = None,
-              quantization: Union[str, Dict[str, str], None] = None, speculation: Optional[str] = None, engine_class=None) -> Registry:
+              quantization: Union[str, Dict[str, Optional[str]], None] = None, speculation: Optional[str] = None, engine_class=None) -> Registry:
     """
     The registry `models()` and `chat()` use from now on (SPEC S3.1). `models_dir` is laid out like
     `HF_HOME` (repositories in `hub/`, derived models in `gemstone/aliases.json`); None keeps the
     default Hugging Face cache. `max_memory` is bytes or a size such as "3GB" (0 = no budget).
     `threads` sets torch's intra-op thread count. `device` and `quantization` are the engine options;
     a model class's own options win. `quantization` is the format of every model, or `{Hugging Face id: format}`
-    for the models that need one; the others load as they are. `speculation` is off (default), on or auto (SPEC S1.18). A malformed value raises ValueError naming the setting, and the
+    for the models that need one, where None is the weights as they are; the others load as `_app_format` says. `speculation` is off (default), on or auto (SPEC S1.18). A malformed value raises ValueError naming the setting, and the
     earlier configuration stays. The earlier registry's models are unloaded. `engine_class` replaces
     `engine.Engine` (tests).
     """
@@ -68,7 +68,8 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
         if engine is None:
             from .engine import Engine as engine
         cls = model_class_for(hf_id)
-        weight_format = quantization.get(hf_id) if isinstance(quantization, dict) else quantization
+        formats = quantization if isinstance(quantization, dict) else {hf_id: quantization} if quantization else {}
+        weight_format = formats[hf_id] if hf_id in formats else _app_format(hf_id, device)
         options = {"device": device, **({"quantization": weight_format} if weight_format else {})}
         return engine(hf_id, context_length=cls.context_length or None, local_files_only=True,
                       cache_dir=hub, graphs_dir=graphs_dir(models_dir),
@@ -84,6 +85,18 @@ def configure(models_dir: Optional[str] = None, *, max_memory: Union[int, str, N
     if old is not None:
         old.unload()
     return new
+
+
+def _app_format(hf_id: str, device: Optional[str]) -> Optional[str]:
+    """ The format a catalogue model takes in the app unless the app names one: None is the weights as they are. """
+    wanted = next((entry.app_format for entry in CATALOGUE.values() if entry.hf_id == hf_id), None)
+    if wanted is None or (device or "cpu") != "cpu":
+        return None
+    try:
+        from torchnative.quant import TorchnativeConfig  # noqa: F401  another torch has no such format
+    except ImportError:
+        return None
+    return wanted
 
 
 def _use_threads(threads: int) -> None:
