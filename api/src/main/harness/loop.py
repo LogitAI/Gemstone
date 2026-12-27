@@ -9,7 +9,7 @@ import re
 from re import finditer, DOTALL
 from typing import Generator, Optional, List, Dict, Union
 
-from ..engine import ModelBusy
+from ..engine import ModelBusy, PromptTooLong
 from .calls import FunctionCallResult
 from .history import ChatHistory
 from .profiles import Profile, profile_for
@@ -204,12 +204,9 @@ class Harness:
                                 function_called = True  # flag on
                             answer.append(word)
                             yield word
-                except ValueError as e:  # Over token limit error
-                    log.exception("Chat failed")
-                    if "token" in str(e) and "limit" in str(e):
-                        message = "\n\nERROR: Chat is unexpectedly terminated due to token limit. Please shorten your prompt or chat history."
-                    else:
-                        message = f"\n\nERROR: {type(e)} - Something went wrong while processing the chat. Please try again later.\n{e}"
+                except PromptTooLong as e:
+                    log.warning("Chat refused: %s", e)
+                    message = f"\n\nERROR: {e} Please shorten your message, or start a new chat."
                     answer.append(message)
                     yield message
                 except ModelBusy:

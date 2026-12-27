@@ -33,7 +33,7 @@ import tempfile
 import threading
 import time
 
-from .engine import ModelBusy  # noqa: F401  (a load, or a request, that waited for a busy model; defined with the engine)
+from .engine import ModelBusy, PromptTooLong  # noqa: F401  (a load, or a request, that waited for a busy model; a prompt without room for an answer)
 from .models.gemma4_assistant import TOWER_PREFIXES, has_unused_towers
 
 @dataclass(frozen=True)

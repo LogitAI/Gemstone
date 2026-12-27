@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import registry as registry_module
 from .leases import LeasedStreamingResponse, acquire, once
-from .registry import ModelBusy, ModelUnavailable, in_catalogue, parse_keep_alive, unknown_model_message
+from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
 
 
 router = APIRouter(prefix="/v1")
@@ -84,25 +84,30 @@ class APIError(Exception):
         return JSONResponse(status_code=self.status, content={"error": self.body})
 
 
-def _text(content: Any) -> str:
-    """ OpenAI content is a string, null, or a list of parts; the engine takes a string. """
+def _text(content: Any, model: str, param: str) -> str:
+    """ OpenAI content is a string, null, or a list of parts; the engine takes a string, so any other part is refused. """
     if content is None:
         return ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-    raise APIError(400, "Message content must be a string or a list of content parts.", param="messages")
+        for part in content:
+            kind = part.get("type") if isinstance(part, dict) else type(part).__name__
+            if kind != "text":
+                raise APIError(400, f"The model '{model}' reads text only here, so it cannot take a content part "
+                                    f"of type {kind!r}.", param=param)
+        return "".join(part.get("text") or "" for part in content)
+    raise APIError(400, "Message content must be a string or a list of content parts.", param=param)
 
 
-def _engine_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _engine_messages(messages: List[Dict[str, Any]], model: str) -> List[Dict[str, Any]]:
     """ OpenAI messages → the chat-template messages the engine takes. """
     converted = []
     for i, message in enumerate(messages):
         role = message.get("role")
         if role not in ("system", "developer", "user", "assistant", "tool"):
             raise APIError(400, f"messages[{i}] has an invalid role: {role!r}.", param=f"messages[{i}].role")
-        out = {"role": "system" if role == "developer" else role, "content": _text(message.get("content"))}
+        out = {"role": "system" if role == "developer" else role, "content": _text(message.get("content"), model, f"messages[{i}].content")}
         if role == "assistant":
             if isinstance(message.get("reasoning_content"), str):
                 out["reasoning_content"] = message["reasoning_content"]
@@ -279,7 +284,9 @@ class Generation:
         extra = dict(chat_template_kwargs=self.template_kwargs) if self.template_kwargs else {}
         self.max_new_tokens = parameters.get("max_new_tokens", 0)
         self.cancel = threading.Event()
-        self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, **extra, **parameters)
+        self.settled: Dict[str, Any] = {}  # the engine puts the limit in force here, the room of the context included
+        self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, settled=self.settled,
+                                            **extra, **parameters)
         self.parser = OutputParser(parse_tools=bool(tools))
         self.stopper = _StopMatcher(stops)
         self.raw: List[str] = []
@@ -315,12 +322,14 @@ class Generation:
         self.usage = self._usage()
         if self.tool_calls:
             self.finish_reason = "tool_calls"
-        elif (not self.stopper.stopped and self.max_new_tokens > 0
-              and self.usage["completion_tokens"] >= self.max_new_tokens):
+        elif not self.stopper.stopped and 0 < self._limit() <= self.usage["completion_tokens"]:
             self.finish_reason = "length"
         else:
             self.finish_reason = "stop"
         return events
+
+    def _limit(self) -> int:
+        return self.settled.get("max_new_tokens", self.max_new_tokens)
 
     def _usage(self) -> Dict[str, int]:
         prompt = completion = 0
@@ -360,7 +369,7 @@ def _tool_call_object(call: Dict[str, str]) -> Dict[str, Any]:
 def _engine_error(e: Exception) -> APIError:
     if isinstance(e, ModelBusy):
         return APIError(503, str(e), type="server_error", code="server_busy")
-    if isinstance(e, ValueError) and "exceeds the token limit" in str(e):
+    if isinstance(e, PromptTooLong):
         return APIError(400, str(e), code="context_length_exceeded", param="messages")
     return APIError(500, f"Generation failed: {e}", type="server_error")
 
@@ -413,7 +422,7 @@ async def _chat_completions(request: Request):
                        param="model", code="model_not_found")
 
     derived = registry.derived(req.model) or {}
-    messages = _engine_messages(req.messages)
+    messages = _engine_messages(req.messages, req.model)
     if derived.get("system") and not any(m["role"] == "system" for m in messages):
         messages.insert(0, {"role": "system", "content": derived["system"]})
     tools = _select_tools(req)

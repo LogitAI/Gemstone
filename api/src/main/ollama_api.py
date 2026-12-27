@@ -26,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from . import registry as registry_module
 from .version import VERSION
 from .leases import LeasedStreamingResponse, acquire, once
-from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, UnsupportedModel, alias_key, format_parameters,
+from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, PromptTooLong, UnsupportedModel, alias_key, format_parameters,
                        in_catalogue, is_builtin_name, now_iso, parse_keep_alive)
 
 
@@ -266,15 +266,23 @@ async def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optio
     return await run_in_threadpool(_prompt_tokens_sync, engine, messages, tools, template_kwargs)
 
 
-def _clean_messages(messages) -> list:
-    """ Keep what the chat template understands; images are not supported and dropped. """
+def _refuse_images(images, model: str) -> None:
+    if images:
+        raise _BadRequest(f"the model '{model}' reads text only here, so it cannot take images")
+
+
+def _clean_messages(messages, model: str) -> list:
+    """ The messages as the chat template takes them. Whether earlier `thinking` is read is the template's choice. """
     if not isinstance(messages, list):
         raise _BadRequest("messages must be a list")
     clean = []
     for m in messages:
         if not isinstance(m, dict) or not isinstance(m.get("role"), str):
             raise _BadRequest("each message needs a role")
+        _refuse_images(m.get("images"), model)
         out = {"role": m["role"], "content": m.get("content") or ""}
+        if isinstance(m.get("thinking"), str) and m["thinking"]:
+            out["reasoning_content"] = m["thinking"]
         if m.get("tool_calls"):
             out["tool_calls"] = m["tool_calls"]
         if m.get("tool_name"):
@@ -283,7 +291,24 @@ def _clean_messages(messages) -> list:
     return clean
 
 
-def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release) -> Iterator[tuple]:
+def _drop_oldest(engine, messages: list, tools, template_kwargs=None) -> list:
+    """
+    What a client asks for with `truncate: true`: the oldest messages go until the prompt fits. System messages and
+    the last message stay, as in Ollama, so what is left can still be too long.
+    """
+    context = getattr(engine, "context_length", None)
+    if not context:
+        return messages
+    kept = messages
+    for start in range(len(messages)):
+        kept = [m for m in messages[:start] if m["role"] == "system"] + messages[start:]
+        tokens = _prompt_tokens_sync(engine, kept, tools, template_kwargs)
+        if tokens is None or tokens < context:
+            break
+    return kept
+
+
+def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release, truncate=False) -> Iterator[tuple]:
     """
     Run one generation on the leased engine. Yields ("content" | "thinking" | "tool_call", value)
     events, then ("done", stats). Releases the lease when it ends or is closed.
@@ -296,8 +321,11 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
     chunks = None
     try:
         template = _template_kwargs(think)
+        if truncate:
+            messages = _drop_oldest(engine, messages, tools, template.get("chat_template_kwargs"))
+        settled = {}  # the engine puts the limit in force here, the room of the context included
         prompt_eval_count = _prompt_tokens_sync(engine, messages, tools, template.get("chat_template_kwargs"))
-        chunks = engine(messages, tools=tools or None, cancel=cancel, **template, **kwargs)
+        chunks = engine(messages, tools=tools or None, cancel=cancel, settled=settled, **template, **kwargs)
         for chunk in chunks:
             if first_token is None:
                 first_token = time.perf_counter()
@@ -313,7 +341,7 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
         chunks.close()
         end = time.perf_counter()
         eval_count = _count_tokens_sync(engine, "".join(raw))
-        max_new = kwargs.get("max_new_tokens", 0)
+        max_new = settled.get("max_new_tokens", kwargs.get("max_new_tokens", 0))
         reason = "length" if (not stop_filter.hit and eval_count is not None and 0 < max_new <= eval_count) else "stop"
         first = first_token or end
         stats = dict(
@@ -396,24 +424,25 @@ async def _run(body: dict, messages: list, tools, render, finish):
     lease = await acquire(reg, hf_id, keep_alive, in_catalogue(name))
     cancel = threading.Event()
     release = once(lambda: reg.release(lease))
-    events = _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release)
+    events = _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release,
+                       truncate=body.get("truncate") is True)
 
     if body.get("stream", True) is False:
         try:
             collected = await run_in_threadpool(list, events)
-        except ModelBusy:
-            raise  # 503: the model stayed busy past the queue timeout (the generator released the lease)
+        except (ModelBusy, PromptTooLong):
+            raise  # 503: the model stayed busy past the queue timeout; 400: too long (the generator released the lease)
         except Exception as e:
             return _error(500, str(e))
         return JSONResponse(render(name, collected, stream=False))
 
     # The first step runs before the response starts, so a request that waited past the queue
-    # timeout is still an HTTP 503 (the generator released the lease when it failed).
+    # timeout is still an HTTP 503, and a prompt that is too long a 400 (the generator released the lease).
     end = object()
     failure = None
     try:
         first = await run_in_threadpool(next, events, end)
-    except ModelBusy:
+    except (ModelBusy, PromptTooLong):
         raise
     except Exception as e:  # reported on the stream, as before
         first, failure = end, e
@@ -517,7 +546,7 @@ def _handle(fn):
 async def chat(request: Request):
     """ Ollama chat: messages in, an assistant message (content, thinking, tool_calls) out. """
     body = await _body(request)
-    messages = _clean_messages(body.get("messages") or [])
+    messages = _clean_messages(body.get("messages") or [], _model_of(body))
     tools = body.get("tools") or None
     if tools is not None and not isinstance(tools, list):
         raise _BadRequest("tools must be a list")
@@ -531,6 +560,7 @@ async def generate(request: Request):
     body = await _body(request)
     if body.get("raw"):
         raise _BadRequest("raw mode is not supported: prompts always go through the chat template")
+    _refuse_images(body.get("images"), _model_of(body))
     prompt = body.get("prompt") or ""
     messages = []
     if prompt:

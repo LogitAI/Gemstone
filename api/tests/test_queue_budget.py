@@ -127,7 +127,7 @@ def test_an_unset_budget_without_batching_is_the_whole_context():
 def test_a_prompt_over_the_context_is_still_refused():
     engine = make_engine(prompt_length=CONTEXT + 1)
 
-    with pytest.raises(ValueError, match="exceeds the token limit"):
+    with pytest.raises(ValueError, match="exceeds the context length"):
         run(engine, max_new_tokens=0)
 
 
