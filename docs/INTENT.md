@@ -126,7 +126,39 @@ with `domain/`, `adapter/` and `framework/` layers.
 - **Not an agent harness.** The serving system serves the chat app *and* external clients through
   its OpenAI- and Ollama-compatible APIs. Agent harnesses (coding agents and the like) are among
   those clients, and their tool calls pass through to them (`SPEC.md` S1.10). Building or
-  maintaining a harness is outside Gemstone. (Decided by the maintainer, 2026-10-03.)
+  maintaining a harness is outside Gemstone. (Decided by the maintainer, 2026-10-03.) That still
+  holds for harnesses for others. Gemstone has one small harness of its own, for its own chat
+  (section 4.1).
+
+### 4.1 Serving, harness, orchestrator
+
+Decided by the maintainer on 2026-12-28. There are three layers, and Gemstone holds the lowest and a
+small part of the second:
+
+1. **Serving** loads and runs models, as Ollama does.
+2. **A harness** decides what the model reads: instructions, tools, the tool loop, what is kept of the
+   history. It is Gemstone's own for Gemstone's chat, or an outside one, such as OpenCode or Claude
+   Code.
+3. **An orchestrator** above them attaches harnesses, not models.
+
+> "일단 고려해야 될 게 기본 하네스하고 커스텀 하네스를 구분을 해야 돼"
+> (First, the built-in harness and a custom harness have to be told apart.)
+
+> "모델 서빙 레이어가 있고, 그 윗단에 하네스 레이어가 있고, 그 윗단에 에이전트 오케스트레이터나
+> 멀티플렉서가 존재"
+> (There is a model serving layer, above it a harness layer, above that an agent orchestrator or
+> multiplexer.)
+
+> "오픈 코드나 클로드 코드에 붙어서 사용되는 경우에는 걔들이 요구하는 대로 시퀀스 구성도 전부 맡겨야
+> 되겠지"
+> (Used under OpenCode or Claude Code, the whole sequence has to be left to them, as they ask for it.)
+
+On changes Gemstone makes to a sequence, such as shortening tool results:
+
+> "우리가 자체 하네스를 쓸 때 얘기인 거야. 그거 분리 가능하게 설계해 줘야 돼."
+> (That is about when we use our own harness. It has to be designed so that it can be separated.)
+
+So serving never changes a sequence it was given, and never imports the harness (`SPEC.md` S1.6).
 
 ## 5. Questions the intent does not yet answer
 

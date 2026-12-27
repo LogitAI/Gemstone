@@ -10,7 +10,6 @@ Reasoning between `<think>` and `</think>` is removed from `content` and returne
 `reasoning_content`, the extension DeepSeek, vLLM and others use.
 """
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
-import inspect
 import json
 import threading
 import time
@@ -140,15 +139,9 @@ def _select_tools(request: ChatCompletionRequest) -> Optional[List[Dict[str, Any
 
 
 def _model_defaults(model) -> Dict[str, Any]:
-    """ The sampling defaults a model declares on its `chat` method. """
-    try:
-        parameters = inspect.signature(model.chat).parameters
-    except (AttributeError, TypeError, ValueError):
-        return {}
-    return {
-        name: parameters[name].default for name in SAMPLING_PARAMETERS
-        if name in parameters and parameters[name].default is not inspect.Parameter.empty
-    }
+    """ The sampling defaults of the model. """
+    sampling = getattr(model, "sampling", None) or {}
+    return {name: sampling[name] for name in SAMPLING_PARAMETERS if name in sampling}
 
 
 # --- output parsing -----------------------------------------------------------------------------

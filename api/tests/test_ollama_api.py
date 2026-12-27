@@ -186,9 +186,9 @@ def test_chat_non_streaming_returns_one_object(setup):
 
 
 def test_chat_passes_tool_calls_through_without_running_them(setup, monkeypatch):
-    from api.src.main import utils
+    from api.src.main.harness.calls import FunctionCallResult
     ran = []
-    monkeypatch.setattr(utils.FunctionCallResult, "register_tools", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(FunctionCallResult, "register_tools", lambda *a, **k: ran.append(a))
     setup["script"]["chunks"] = [
         "<think>", "need weather", "</think>", "\n\n",
         "<tool_call>", '\n{"name": "get_weather", ', '"arguments": {"location": "Daejeon"}}\n', "</tool_call>",

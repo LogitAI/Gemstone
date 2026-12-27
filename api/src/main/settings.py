@@ -8,7 +8,6 @@ import threading
 import time
 
 from .kv_cache import cache_length, can_rewind, cache_memory_bytes, rewind, shorten
-from .models.config import time_prefix
 
 logger = logging.getLogger("gemstone.session")
 
@@ -212,7 +211,7 @@ class Session:
             # The random suffix keeps sessions created in the same second apart (each has its own cache)
             self.session_id = f"{model_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:8]}"
             self.last_used = clock()
-            self.created_prefix = time_prefix()
+            self.created = datetime.now()  # the time the conversation is told (S1.4)
             self.tool_call_caches: dict[str, str] = {}  # tool call id -> result (S1.6)
             self.kv_cache = SessionKVCache()  # per-session DynamicCache (S1.4, #211)
             with self.__lock:

@@ -15,7 +15,7 @@ from .settings import STATIC_DIR, WEBPACK_DIR, Session, configure_logging
 from . import registry as registry_module
 from .leases import acquire
 from .registry import DEFAULT_KEEP_ALIVE, ModelBusy, ModelUnavailable, in_catalogue
-from .models.config import ChatHistory
+from .harness import ChatHistory, Harness, time_prefix
 from .openai_api import router as openai_router
 from .ollama_api import router as ollama_router
 from . import security
@@ -139,7 +139,7 @@ async def chat_with_streaming(websocket: WebSocket):
         await websocket.close(code=1008, reason="Invalid session ID or model not found.")
         return
 
-    chat_history = ChatHistory(time_prefix=session.created_prefix)
+    chat_history = ChatHistory(time_prefix=time_prefix(session.created))
     chat_history.extend(json.loads(await websocket.receive_text()))
     user_prompt = await websocket.receive_text()
 
@@ -167,7 +167,7 @@ async def chat_with_streaming(websocket: WebSocket):
     tokens = None
     done = object()
     try:
-        tokens = lease.model.chat(  # a generator: nothing runs until the first `next`
+        tokens = Harness(lease.model).chat(  # a generator: nothing runs until the first `next`
             chat_history, user_prompt, cancel=cancel,
             tool_call_caches=session.tool_call_caches, session_kv=session.kv_cache,
         )

@@ -12,18 +12,11 @@ from api.src.main import registry as registry_module
 from api.src.main import server
 from api.src.main.models.base import BaseModel
 from api.src.main.registry import Registry
-from api.src.main.models.config import ChatHistory
-from api.src.main.utils import FunctionCalling
 
 
 class TinyModel(BaseModel):
     model_id = "test"
-    supported_tools = FunctionCalling.DISABLED
-
-    def chat(self, chat_history: ChatHistory, user_prompt: str, **kwargs):
-        kwargs.setdefault("temperature", 0)
-        kwargs.setdefault("max_new_tokens", 16)
-        return super().chat(chat_history, user_prompt, **kwargs)
+    sampling = dict(BaseModel.sampling, temperature=0, max_new_tokens=16)
 
 
 @pytest.fixture
@@ -78,8 +71,7 @@ def test_disconnect_mid_stream_stops_generation_and_frees_the_model(client, engi
         return output
 
     monkeypatch.setattr(engine.model, "generate", recording_generate)
-    monkeypatch.setattr(TinyModel, "chat", lambda self, history, prompt, **kw: BaseModel.chat(
-        self, history, prompt, **{"temperature": 0, "max_new_tokens": 400, "min_new_tokens": 400, **kw}))
+    monkeypatch.setattr(TinyModel, "sampling", dict(TinyModel.sampling, max_new_tokens=400, min_new_tokens=400))
 
     ws = open_chat(client)
     ws.receive_text()
@@ -140,7 +132,7 @@ def test_websocket_reuses_session_kv_prefix_across_turns(client, engine, monkeyp
 
     # Compare turn 2 with a fresh session (cold cache) given the exact same history and time prefix.
     fresh_id = client.post("/api/sessions/").json()["session_id"]
-    settings.Session(session_id=fresh_id).created_prefix = session.created_prefix
+    settings.Session(session_id=fresh_id).created = session.created
     reply2_fresh = turn(fresh_id, history2, "The capital of Germany is")
 
     assert prefilled[0][0] == 0 and prefilled[0][1] > 0  # turn 1: cold cache, prefills all prompt tokens

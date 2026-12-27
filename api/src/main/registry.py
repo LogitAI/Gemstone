@@ -157,18 +157,15 @@ _plain_classes: dict = {}
 
 def model_class_for(hf_id: str) -> type:
     """
-    The model class that wraps `hf_id`'s engine: the Gemstone class (system prompt, sampling
-    defaults, server-side tools) for a catalogue model, otherwise a plain `BaseModel` subclass
-    with no tools.
+    The model class that wraps `hf_id`'s engine: Gemstone's own, with its sampling defaults, for a
+    catalogue model, otherwise a plain `BaseModel` subclass.
     """
     for entry in CATALOGUE.values():
         if entry.hf_id == hf_id:
             return importlib.import_module(f"{__package__}.models.{entry.module}").Model
     if hf_id not in _plain_classes:
         from .models.base import BaseModel
-        from .utils import FunctionCalling
-        _plain_classes[hf_id] = type("PlainModel", (BaseModel,), dict(
-            model_id=hf_id, supported_tools=FunctionCalling.DISABLED))
+        _plain_classes[hf_id] = type("PlainModel", (BaseModel,), dict(model_id=hf_id))
     return _plain_classes[hf_id]
 
 
