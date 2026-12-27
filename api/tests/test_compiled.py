@@ -178,14 +178,18 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
         engine.close()
 
 
-def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path):
+def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
     """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights). """
     import inspect
 
     import torch
     from api.src.main.engine import Engine
 
-    from .test_gemma4_assistant import make_drafter, make_target
+    from .test_gemma4_assistant import SHAPE, make_drafter, make_target
+
+    # torchnative makes a drafter's graphs from 5 to 13 tokens held, below the window and above it. The window of
+    # those tests, 8, lies among them, and then the graph below it is not seen again. Real ones have 512 and more.
+    monkeypatch.setitem(SHAPE, "sliding_window", 32)
 
     try:
         from torchnative.compile import in_background
