@@ -2,7 +2,7 @@
 Per-session tool-result cache (SPEC S1.6, issue #82; behaviour from PR #53 by @Mir47-47).
 
 The server keeps each tool result in the session; the client's history only carries the placeholder
-`<cached_result:<call id>>`. A later turn reads the result back through the `get_cache_data` tool.
+`<cached_result:<call id>>`. A later prompt shows the beginning of a long result, and `get_cache_data` gives all of it.
 A scripted fake engine stands in for the model, so no weights are loaded.
 """
 import json
@@ -18,6 +18,7 @@ from api.src.main.harness.calls import FunctionCallResult
 from api.src.main.harness.tools import FunctionCalling, FunctionSchema
 from api.src.main.models.base import BaseModel
 
+LONG = "\nand so on" * 2000
 PLACEHOLDER = re.compile(r"<cached_result:([^>]+)>")
 
 
@@ -58,7 +59,7 @@ def lookups():
 def model(lookups, monkeypatch):
     def lookup(city):
         lookups.append(city)
-        return f"{city}: 21C, clear"
+        return f"{city}: 21C, clear" + LONG
 
     cache_schema = next(s for s in FunctionCalling.DEFAULT.schemas if s["name"] == "get_cache_data")
 
@@ -90,7 +91,7 @@ def test_second_turn_reads_the_first_result_through_get_cache_data(model, lookup
     server_history = ChatHistory()
     run_turn(model, server_history, "weather", caches)
     assert lookups == ["Seoul"]
-    assert list(caches.values()) == ["Seoul: 21C, clear"]
+    assert list(caches.values()) == ["Seoul: 21C, clear" + LONG]
 
     # The client got placeholders only; build its history from the tool messages it was given.
     turn2 = ChatHistory()
@@ -99,7 +100,7 @@ def test_second_turn_reads_the_first_result_through_get_cache_data(model, lookup
     out = run_turn(model, turn2, "again", caches)
 
     assert lookups == ["Seoul"]  # the original tool was not called again
-    assert "Seoul: 21C, clear" in out
+    assert "Seoul: 21C, clear" + LONG in out
 
 
 def PLACEHOLDER_FOR(message):
@@ -165,7 +166,7 @@ def test_websocket_second_turn_uses_the_session_cache(model, lookups, monkeypatc
 
         out = "".join(turn(client, session_id, history, "again"))
         assert lookups == ["Seoul"]
-        assert "Seoul: 21C, clear" in out
+        assert "Seoul: 21C, clear" + LONG in out
 
         caches = settings.Session(session_id=session_id).tool_call_caches
         client.delete(f"/api/sessions/{session_id}")

@@ -44,8 +44,8 @@ RESPONSE GUIDELINES:
 - Always prioritize accuracy over speed
 
 **[Cache-First Principle]** (from PR #53 by @Mir47-47)
-Earlier tool results appear in the conversation as `<cached_result:ID>`. Before calling a tool:
-1. If an earlier tool call could answer the user's question, call `get_cache_data` with its ID first.
+Earlier tool results stand in the conversation. A long one is cut and ends with `<cached_result:ID>`. Before calling a tool:
+1. If an earlier tool call could answer the user's question, read its result, and if it is cut, call `get_cache_data` with its ID.
 2. If the cached data answers the question, use it. Do not call the original tool again.
 3. Call a new tool only when there is no relevant cache or the cached data is insufficient.
 

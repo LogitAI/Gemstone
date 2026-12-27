@@ -169,7 +169,8 @@ async def chat_with_streaming(websocket: WebSocket):
     try:
         tokens = Harness(lease.model).chat(  # a generator: nothing runs until the first `next`
             chat_history, user_prompt, cancel=cancel,
-            tool_call_caches=session.tool_call_caches, session_kv=session.kv_cache,
+            tool_call_caches=session.tool_call_caches, tool_result_views=session.tool_result_views,
+            session_kv=session.kv_cache,
         )
         while (token := await run_in_threadpool(next, tokens, done)) is not done:
             await websocket.send_text(token)
