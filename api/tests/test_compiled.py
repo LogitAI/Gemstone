@@ -142,7 +142,9 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
         large = static_cache(model, 100, small)
         moving = growing_cache(model, large)
         assert cache_length(large) == cache_length(moving) == 6
-        assert cache_memory_bytes(large) == cache_memory_bytes(moving) == cache_memory_bytes(small) > 0
+        assert cache_memory_bytes(large) == cache_memory_bytes(small) > 0
+        size = lambda cache: cache.layers[0].keys.element_size()  # noqa: E731
+        assert cache_memory_bytes(large) * size(moving) == cache_memory_bytes(moving) * size(large)
         for cache in (large, moving):
             rewind(cache, 3)
             assert cache_length(cache) == 3
@@ -150,7 +152,8 @@ def test_the_cache_grows_rewinds_and_counts_only_what_it_holds(engine):
         for cache in (large, moving):
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
-            assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+            near = 1e-3 if large.layers[0].keys.dtype == torch.float32 else 2e-2  # torchnative may keep float16
+            assert torch.allclose(got, want, atol=near) and int(got.argmax()) == int(want.argmax())
 
 
 def test_a_shortened_cache_goes_on_as_if_it_had_read_no_more(engine):
@@ -168,7 +171,8 @@ def test_a_shortened_cache_goes_on_as_if_it_had_read_no_more(engine):
                 assert not cache.layers[0].keys[:, :, 3:].any() and cache.layers[0].keys[:, :, :3].any()
             got = model(torch.tensor([[20, 21]]), past_key_values=cache, use_cache=True,
                         attention_mask=torch.ones(1, 5, dtype=torch.long)).logits[:, -1]
-            assert torch.allclose(got, want, atol=1e-3) and int(got.argmax()) == int(want.argmax())
+            near = 1e-3 if preallocated.layers[0].keys.dtype == torch.float32 else 2e-2  # torchnative may keep float16
+            assert torch.allclose(got, want, atol=near) and int(got.argmax()) == int(want.argmax())
 
 
 @pytest.mark.torchnative_only
@@ -301,6 +305,35 @@ def test_what_a_window_dropped_is_not_rewound_to(engine):
     assert cache_length(made) == 10
     assert made.layers[0].keys[0, 0, :, 0].tolist() == [0.0] * 7 + [7.0, 8.0, 9.0] + [0.0] * 6
     assert can_rewind(made, 10) and not can_rewind(made, 9)
+
+
+@pytest.mark.torchnative_only
+def test_a_cache_in_float16_moves_between_both_kinds(engine):
+    """ torchnative keeps float32 keys and values in float16 (torchnative#638); a growing cache gets float32. """
+    import torch
+    from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer
+
+    half = pytest.importorskip("torchnative.compile.half")
+    from torchnative.compile import static_cache as new
+
+    config = engine.model.config
+    with torch.no_grad():
+        kept = new(config, 16, dtype=torch.float16)
+        engine.model(torch.tensor([[5, 6, 7, 8]]), past_key_values=kept, use_cache=True)
+        assert kv_cache._static_layers(kept)
+        assert cache_memory_bytes(kept) * 2 == cache_memory_bytes(growing_cache(engine.model, kept))
+        moving = growing_cache(engine.model, kept)
+        assert moving.layers[0].keys.dtype == torch.float32
+        engine.model(torch.tensor([[9]]), past_key_values=moving, use_cache=True)
+        shorten(kept, 2)
+        assert cache_length(kept) == 2 and kept.layers[0].keys.dtype == torch.float16
+    # From a window that kept its last tokens only, with a number that float16 has not.
+    window = DynamicSlidingWindowLayer(sliding_window=4)
+    window.update(*[torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 1e6]).view(1, 1, 6, 1)] * 2)
+    start, made = DynamicCache(), new(config, 16, dtype=torch.float16)
+    start.layers, made.layers = [window], [half.half_layer()(16)]
+    _copy_into(made, start, 6)
+    assert made.layers[0].keys[0, 0, :6, 0].tolist() == [0.0, 0.0, 0.0, 4.0, 5.0, 65504.0]
 
 
 @pytest.mark.real_model

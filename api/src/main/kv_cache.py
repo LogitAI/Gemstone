@@ -18,11 +18,20 @@ def _holding(cache) -> list:
     return [layer for layer in getattr(cache, "layers", None) or () if type(layer).__name__ != "DummyLayer"]
 
 
+def _half_layer():
+    """ torchnative's layer that keeps float32 keys and values in float16, or None where torchnative has none. """
+    try:
+        from torchnative.compile.half import half_layer
+    except ImportError:
+        return None
+    return half_layer()
+
+
 def _static_layers(cache) -> bool:
     from transformers.cache_utils import StaticLayer
 
-    layers = _holding(cache)
-    return bool(layers) and all(type(layer) is StaticLayer for layer in layers)
+    layers, kinds = _holding(cache), (StaticLayer, _half_layer())
+    return bool(layers) and all(type(layer) in kinds for layer in layers)
 
 
 def takes_static_cache(model) -> bool:
@@ -46,22 +55,29 @@ def _new_static(model, room: int):
     return new(config=config, max_cache_len=room)
 
 
-def _copy_into(cache, start, length: int):
+def _copy_into(cache, start, length: int, dtype=None):
+    """ `dtype`: what the model computes in, for a `start` that may keep it in float16. """
     import torch
 
     for to, of in zip(_holding(cache), _holding(start)):
         keys, values = of.keys[:, :, :length], of.values[:, :, :length]
+        if dtype is not None and type(of) is _half_layer():
+            keys, values = keys.to(dtype), values.to(dtype)
         held = keys.shape[-2]
-        if held == length:
+        if held == length and type(to) is not _half_layer():
             to.update(keys, values)
             continue
-        # A sliding-window layer that kept its last tokens only. They go where they belong; the mask
-        # hides what is missing before them.
+        # A layer in float16, whose `update` would give all of its room back in float32. Or a sliding-window
+        # layer that kept its last tokens only: they go where they belong, and the mask hides what is
+        # missing before them.
         to.lazy_initialization(keys, values)
         for whole, last in ((to.keys, keys), (to.values, values)):
+            if whole.dtype != last.dtype:  # a layer in float16: its largest number, not an infinity
+                last = last.clamp(torch.finfo(whole.dtype).min, torch.finfo(whole.dtype).max).to(whole.dtype)
             whole.index_copy_(2, torch.arange(length - held, length, device=whole.device), last)
         to.cumulative_length.fill_(length)
-        to.lost, to.window = length - held, of.sliding_window
+        if held < length:
+            to.lost, to.window = length - held, of.sliding_window
     return cache
 
 
@@ -100,7 +116,7 @@ def growing_cache(model, start):
         return start
     from transformers.cache_utils import DynamicCache
 
-    return _copy_into(DynamicCache(config=model.config), start, cache_length(start))
+    return _copy_into(DynamicCache(config=model.config), start, cache_length(start), model.dtype)
 
 
 def cache_length(cache) -> int:
