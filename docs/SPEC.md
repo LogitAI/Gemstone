@@ -109,8 +109,8 @@ the event loop; if the client disconnects mid-stream, generation stops and the m
 the next request (#35).
 
 The model comes from the registry (S1.14): the chat holds a lease on it for the whole reply
-(tool-call rounds included), then the default keep_alive (5 minutes) applies. The model class's
-system prompt, sampling defaults and server-side tools wrap the engine. A catalogue model missing
+(tool-call rounds included), then the default keep_alive (5 minutes) applies. The harness (S1.6) puts
+its instructions and tools around the messages, and the model class gives the sampling defaults. A catalogue model missing
 from the local cache is downloaded on first use; any other model must be pulled first
 (`POST /api/pull`), otherwise the socket closes with code `1008`.
 
@@ -139,7 +139,7 @@ model is busy": a retry at once does not help when offline. Close codes the app 
 completes the reply, anything else is an error whose reason it shows (S2.3). No frame announces a
 running first-time download; that needs a client change (follow-up).
 
-- Code: `api/src/main/server.py` (`chat_with_streaming`), `api/src/main/models/base.py`.
+- Code: `api/src/main/server.py` (`chat_with_streaming`), `api/src/main/harness/loop.py`.
   Tests: `api/tests/test_server.py` (real model), `api/tests/test_residency.py` (fake engine).
 
 ### S1.5 Non-streaming chat: `removed` · G5
@@ -153,7 +153,28 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
 `test_no_client_or_document_uses_the_legacy_routes`, which scans `app/src`, the READMEs and
 `docs/guide/` for callers or descriptions of the old form).
 
-### S1.6 Tool calling: `implemented` · G6
+### S1.6 Gemstone's own harness and its tools: `implemented` · G6
+
+The harness is a layer of its own above serving (`INTENT.md` 4.1), in `api/src/main/harness/`:
+
+| Module | What it holds |
+|---|---|
+| `loop.py` | `Harness.chat`: asks the engine, runs the tools the model calls, asks again |
+| `history.py` | the chat history and the time line (S1.4) |
+| `calls.py` | running the calls of one round, and the stored results |
+| `profiles.py` | what a model gets: Qwen3 its instructions (S1.7) and the tools, any other model neither |
+| `tools/` | the tools |
+
+- **It asks the engine as the public routes do**, with messages and tools in and text out. The chat's
+  WebSocket (S1.4) and the in-app chat (S3.1) go through it. The OpenAI and Ollama routes (S1.10, S1.15)
+  never do: their client is a harness, or has one.
+- **Serving does not know it.** The engine, the registry, the model store and the public routes reach
+  nothing of `harness/`, directly or through another module (`api/tests/test_layers.py`). A model class
+  holds what belongs to the model: its id, context length, engine options, sampling defaults and tags.
+- **What the engine is given is recorded.** `api/tests/test_harness_prompts.py` compares each call,
+  through every door, with a record made before the harness was split off.
+
+The tools:
 
 - Models that support tools receive a schema list; when the model emits
   `<tool_call>{"name": …, "arguments": …}</tool_call>`, the server runs the tool on a thread pool,
@@ -169,10 +190,10 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
 - Tool-result cache (#82; idea and first implementation from PR #53 by @Mir47-47): each `Session`
   holds `tool_call_caches` (call id -> full result). The server stores every tool result there when
   the tool finishes; the client's history keeps only the `<cached_result:<call id>>` placeholder.
-  `get_cache_data(tool_call_cache_id)` (default tool, `utils/cache.py`) returns the cached result,
+  `get_cache_data(tool_call_cache_id)` (default tool, `harness/tools/stored.py`) returns the cached result,
   or `Cache '<id>' not found`, so a later turn answers from an earlier result without calling the
   original tool again. The Qwen3 system prompt for replies without thinking tells the model to check the cache first. The cache
-  is passed to `BaseModel.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
+  is passed to `Harness.chat(tool_call_caches=…)` by `chat_with_streaming` and is emptied when the
   session closes. It lives in memory only and is not shared between sessions.
 - Call ids are `call_<YYYYmmddHHMMSS>_<8 hex>`, unique even within one second (the former
   one-second-resolution id made same-second calls share an id and would have overwritten each
@@ -185,8 +206,8 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
   condition variable, not a spin loop. `calculate` parses with `ast` (numbers, `+ - * / // **`,
   parentheses, `pi`, `e`, `abs round pow sqrt sin cos tan log log10 exp`), caps expressions at 1000
   characters and integer results at 100 000 bits, so `9**9**9**9` returns `Error: Result too large`
-  at once. `BaseModel.chat` ends a failing stream with an `ERROR:` message instead of dying.
-- Code: `api/src/main/utils/__init__.py`, `api/src/main/utils/*.py`, `api/src/main/models/base.py`.
+  at once. `Harness.chat` ends a failing stream with an `ERROR:` message instead of dying.
+- Code: `api/src/main/harness/`.
   Tests: `api/tests/test_tool_cache.py` (cache), `api/tests/test_tool_robustness.py` (#113).
 
 ### S1.7 Models: `implemented` · G5
@@ -195,12 +216,12 @@ Test: `api/tests/test_ollama_api.py` (`test_legacy_chat_and_hello_routes_are_gon
 |---|---|---|---|
 | `qwen3` (default) | `Qwen/Qwen3-0.6B` (Hugging Face, safetensors) | 40 960 | yes |
 
-Each model carries its own system prompt and sampling defaults, and runs on the engine of S1.11.
-Qwen3 has two: a short one for thinking, its default, and a longer one for `enable_thinking=False` or a user's `/no_think`.
+Each model carries its own sampling defaults and runs on the engine of S1.11. Its instructions and
+tools in Gemstone's own chat come from the harness (S1.6). Qwen3 has two sets of instructions: a short one for thinking, its default, and a longer one for `enable_thinking=False` or a user's `/no_think`.
 The registry maps a Hugging Face id to its model class (`registry.model_class_for`): a catalogue
 model's weights get its Gemstone class; any other Hugging Face id gets a plain `BaseModel` subclass
-with no tools and the base sampling defaults.
-Code: `api/src/main/models/qwen3/model.py`, `api/src/main/registry.py`. Test: none for the Qwen3 checkpoint itself (it needs
+with the base sampling defaults, and the harness gives it no instructions and no tools.
+Code: `api/src/main/models/qwen3/model.py`, `api/src/main/harness/profiles.py`, `api/src/main/registry.py`. Test: none for the Qwen3 checkpoint itself (it needs
 a download; tests use SmolLM2-135M through the same model layer, `api/tests/test_server.py`).
 
 ### S1.8 Inference backends: `removed` · G5
@@ -915,7 +936,9 @@ alone (stage A); drafting inside the batch is decided after measuring.
   tie. In bf16 the rounding is large enough to see: up to 0.44 in a logit with `Qwen/Qwen3-0.6B`, and most seeded
   replies of 48 tokens parted at some token. For each of the 14 compared, both runs had the same random number, and
   the rounding had moved the edge between two tokens across it. In float32 12 of 12 replies were equal. A test
-  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal.
+  accepts a different token only where it is shown to be a near tie; on torchnative's CPU path the replies have to be equal, except with a checkpoint that rounds its
+  activations to 8 bits, such as Google's `...-qat-mobile-transformers`. There the smallest difference can move an
+  activation by a whole step, so a drafted and a plain greedy reply may differ where two tokens are practically tied.
 - A Gemma 4 checkpoint with vision and audio towers (`model_type` `gemma4`: E2B, E4B) loads as its language model
   alone (`Gemma4ForCausalLM`), and its memory estimate (S1.14) leaves the towers out: 0.95 GB in bf16, with what
   joins them to the language model. A pull still downloads them, as the checkpoint is one file. So does Google's

@@ -13,10 +13,10 @@ from fastapi.testclient import TestClient
 
 from api.src.main import registry as registry_module
 from api.src.main import server, settings
+from api.src.main.harness import ChatHistory, Harness, Profile, profiles
+from api.src.main.harness.calls import FunctionCallResult
+from api.src.main.harness.tools import FunctionCalling, FunctionSchema
 from api.src.main.models.base import BaseModel
-from api.src.main.models.config import ChatHistory
-from api.src.main.utils import FunctionCalling, FunctionSchema
-from api.src.main.utils import FunctionCallResult
 
 PLACEHOLDER = re.compile(r"<cached_result:([^>]+)>")
 
@@ -55,7 +55,7 @@ def lookups():
 
 
 @pytest.fixture
-def model(lookups):
+def model(lookups, monkeypatch):
     def lookup(city):
         lookups.append(city)
         return f"{city}: 21C, clear"
@@ -64,25 +64,25 @@ def model(lookups):
 
     class CacheModel(BaseModel):
         model_id = "fake"
-        supported_tools = FunctionCalling(
-            schemas=[
-                FunctionSchema(
-                    name="lookup", description="Look a city up",
-                    parameters=dict(type="object", properties=dict(city=dict(type="string")), required=["city"]),
-                ),
-                cache_schema,
-            ],
-            implementations=dict(
-                lookup=lookup,
-                get_cache_data=FunctionCalling.DEFAULT.implementations["get_cache_data"],
-            ),
-        )
 
+    monkeypatch.setitem(profiles.PROFILES, "fake", Profile(tools=FunctionCalling(
+        schemas=[
+            FunctionSchema(
+                name="lookup", description="Look a city up",
+                parameters=dict(type="object", properties=dict(city=dict(type="string")), required=["city"]),
+            ),
+            cache_schema,
+        ],
+        implementations=dict(
+            lookup=lookup,
+            get_cache_data=FunctionCalling.DEFAULT.implementations["get_cache_data"],
+        ),
+    )))
     return CacheModel(engine=FakeEngine())
 
 
 def run_turn(model, history, prompt, caches):
-    return "".join(model.chat(history, prompt, tool_call_caches=caches))
+    return "".join(Harness(model).chat(history, prompt, tool_call_caches=caches))
 
 
 def test_second_turn_reads_the_first_result_through_get_cache_data(model, lookups):
@@ -117,14 +117,14 @@ def test_call_ids_are_unique_within_one_second():
 
 
 def test_get_cache_data_reports_a_missing_id():
-    from api.src.main.utils.cache import get_cache_data
+    from api.src.main.harness.tools.stored import get_cache_data
 
     assert "not found" in get_cache_data("call_missing", {})
     assert get_cache_data("a", {"a": "value"}) == "value"
 
 
 def test_qwen3_prompt_prefers_the_cache():
-    from api.src.main.models.qwen3.model import system_prompt_without_thinking as system_prompt
+    from api.src.main.harness.profiles import system_prompt_without_thinking as system_prompt
 
     assert "get_cache_data" in system_prompt
 

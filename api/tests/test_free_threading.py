@@ -244,10 +244,10 @@ def test_ft4_locked_tokenizer_isolates_concurrent_truncation_and_max_length():
 
 
 def test_ft8_tool_sessions_are_thread_local_with_consistent_headers():
-    from api.src.main.utils.weather import WeatherAPI
-    from api.src.main.utils.calendar import CalendarAPI
-    from api.src.main.utils.currency import CurrencyAPI
-    from api.src.main.utils.web_search import WebSearchAPI
+    from api.src.main.harness.tools.weather import WeatherAPI
+    from api.src.main.harness.tools.calendar import CalendarAPI
+    from api.src.main.harness.tools.currency import CurrencyAPI
+    from api.src.main.harness.tools.web_search import WebSearchAPI
 
     tools = [
         WeatherAPI(),

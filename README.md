@@ -155,7 +155,7 @@ flowchart LR
 | `app/src/cioMain` | Ktor CIO engine shared by Android, iOS and desktop |
 | `api/src/main/models` | Model definitions: prompts, sampling defaults |
 | `api/src/main/engine.py` | The serving engine: one transformers-based engine for every model, on PyTorch or torchnative |
-| `api/src/main/utils` | Tool implementations and the tool-calling loop |
+| `api/src/main/harness` | The harness of Gemstone's own chat: instructions, tools and the tool-calling loop |
 
 ## 📍 Status
 

@@ -155,7 +155,7 @@ flowchart LR
 | `app/src/cioMain` | Android, iOS, 데스크톱이 공유하는 Ktor CIO 엔진 |
 | `api/src/main/models` | 모델 정의: 프롬프트, 샘플링 기본값 |
 | `api/src/main/engine.py` | 서빙 엔진: 모든 모델을 맡는 transformers 기반 엔진 하나. PyTorch 또는 torchnative 위에서 돈다 |
-| `api/src/main/utils` | 도구 구현과 도구 호출 루프 |
+| `api/src/main/harness` | Gemstone 자체 채팅의 하네스: 지시문, 도구, 도구 호출 루프 |
 
 ## 📍 현황
 
