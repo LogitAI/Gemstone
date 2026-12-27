@@ -353,6 +353,9 @@ Implemented (#84), `api/src/main/engine.py`:
   directory), so the next load of a model reads them instead of compiling, where torchnative can (torchnative#639).
   They are made again when the model, the drafter, torchnative, transformers or the number of threads is another,
   and when the file is damaged; the replies are the same. `Engine(graphs_dir=None)`, the default, keeps none.
+  The first reply after a load waits until kept graphs are read, at most 20 seconds, because a reply that starts
+  without them stays uncompiled to its end. It does not wait for a compile, the one after kept graphs that do not
+  hold included.
 - A request that sets no limit (`max_new_tokens <= 0`, the default of the app, Ollama and OpenAI
   entry points) means "as many as fit". When it can batch, its budget is
   `min(context length, kv_cache_tokens) - prompt length`, so default requests batch (#111) instead
