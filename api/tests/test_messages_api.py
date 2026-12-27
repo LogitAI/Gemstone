@@ -173,6 +173,17 @@ def test_unknown_model_and_tool_choice_none(client, fake):  # noqa: F811
     assert fake.calls[0]["tools"] is None
 
 
+@pytest.mark.parametrize("error, status, kind", [("ModelUnavailable", 404, "not_found_error"), ("ModelBusy", 503, "overloaded_error")])
+def test_a_model_that_cannot_be_had_now(client, fake, monkeypatch, error, status, kind):  # noqa: F811
+    from api.src.main import registry
+
+    def refuse(*args):
+        raise getattr(registry, error)("the reason", *(["short", True] if error == "ModelUnavailable" else []))
+    monkeypatch.setattr(registry.registry, "acquire", refuse)
+    r = ask(client)
+    assert (r.status_code, r.json()["error"]) == (status, dict(type=kind, message="the reason"))
+
+
 def test_a_deferred_tool_is_left_out_until_it_is_loaded(client, fake):  # noqa: F811
     tools = [TOOL, dict(TOOL, name="later", defer_loading=True)]
     names = lambda call: [t["function"]["name"] for t in call["tools"]]

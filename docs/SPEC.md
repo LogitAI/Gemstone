@@ -1055,7 +1055,8 @@ and the built-in harness is not involved.
   be sent, for example because a long prompt is read, a `ping` goes out every 10 seconds.
 - **Errors** have Anthropic's shape, `{"type": "error", "error": {"type", "message"}, "request_id"}`. A prompt that is too
   long is a 400 with `prompt is too long: <n> tokens > <m> maximum`, by which Claude Code shortens its history. A
-  model that cannot be loaded now is a 503 `overloaded_error`. After a stream has started an error is an `error` event.
+  server that is busy is a 503 `overloaded_error`, which clients repeat. A model that is not here and cannot be
+  downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
 - The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
 - **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
   model writes JSON (Qwen3) or tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5). The text says which; for tags the

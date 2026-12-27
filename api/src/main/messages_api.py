@@ -277,7 +277,9 @@ async def _messages(request: Request):
         lease = await acquire(registry, hf_id, keep_alive, in_catalogue(req.model))
     except LookupError:
         raise MessagesError(404, f"The model '{req.model}' does not exist locally; pull it first.")
-    except (ModelBusy, ModelUnavailable) as e:
+    except ModelUnavailable as e:  # offline or a failed download. Clients repeat a 503 for minutes and hide its reason
+        raise MessagesError(404, str(e))
+    except ModelBusy as e:
         raise MessagesError(503, str(e))
     release = once(lambda: registry.release(lease))
     try:
