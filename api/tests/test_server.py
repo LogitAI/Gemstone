@@ -70,6 +70,7 @@ def test_disconnect_mid_stream_stops_generation_and_frees_the_model(client, engi
         produced.append(sequences.shape[1] - kwargs["input_ids"].shape[1])
         return output
 
+    monkeypatch.setattr(engine, "_compiled", None)  # answers by its own `generate`, once its graphs are ready
     monkeypatch.setattr(engine.model, "generate", recording_generate)
     monkeypatch.setattr(TinyModel, "sampling", dict(TinyModel.sampling, max_new_tokens=400, min_new_tokens=400))
 
@@ -108,6 +109,7 @@ def test_websocket_reuses_session_kv_prefix_across_turns(client, engine, monkeyp
         prefilled.append((past_len, input_ids.shape[1] - past_len))
         return original_prefill(input_ids, generation_config, model_kwargs, *args, **kwargs)
 
+    monkeypatch.setattr(engine, "_compiled", None)  # it has a `_prefill` of its own, once its graphs are ready
     monkeypatch.setattr(engine.model, "_prefill", recording_prefill)
 
     session_id = client.post("/api/sessions/").json()["session_id"]

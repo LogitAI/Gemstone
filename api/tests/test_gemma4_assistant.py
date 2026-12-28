@@ -173,6 +173,32 @@ def test_the_drafter_reads_the_accepted_tokens_only(tiny, monkeypatch):
                 assert torch.allclose(got, expected[:, :, -got.shape[2]:], atol=1e-4), (position, kind)
 
 
+def test_another_thread_drafts_undisturbed_meanwhile():
+    """ The compile in the background drafts with the same assistant while a request is answered. """
+    import torch
+    from api.src.main.models.gemma4_assistant import only_accepted_kv
+
+    class Given(torch.nn.Module):
+        def forward(self, shared_kv_states=None, position_ids=None):
+            return shared_kv_states
+
+    assistant, given = Given(), dict(full_attention=(torch.ones(1, 1, 5, 2),) * 2)
+    ask = lambda: assistant(shared_kv_states=given, position_ids=torch.tensor([[2]]))  # noqa: E731
+    seen, errors = [], []
+
+    def compile_thread():
+        try:
+            seen.append(ask())
+        except BaseException as error:
+            errors.append(repr(error))
+
+    with only_accepted_kv(torch.nn.Identity(), assistant):
+        thread = threading.Thread(target=compile_thread)
+        thread.start()
+        thread.join(20)
+    assert not errors and seen[0] is given
+
+
 @pytest.mark.parametrize("draft", [False, True])
 def test_a_session_of_three_turns(tiny, monkeypatch, draft):
     request, kv, prompt = REQUESTS["seeded"], SessionKVCache(), PROMPTS[0]
@@ -205,8 +231,10 @@ def test_cancel_in_the_middle_of_a_reply(tiny, monkeypatch):
         cancel.set()
     part = "".join(pieces)
     assert part and part != whole and whole.startswith(part)
-    # The model is free, its hooks are gone, and the session goes on.
-    assert not tiny.model._forward_hooks and not tiny._assistant_model._forward_pre_hooks
+    # The model is free, the engine's hooks are gone, and the session goes on. The compile in the background
+    # drafts with the same assistant and may have a hook of its own there at any time.
+    hooks = [*tiny.model._forward_hooks.values(), *tiny._assistant_model._forward_pre_hooks.values()]
+    assert not [hook for hook in hooks if hook.__module__.startswith("api.")]
     assert "".join(ask(draft=True, session_kv=kv)) == whole
 
 

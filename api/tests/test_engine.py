@@ -87,6 +87,7 @@ def test_unbatchable_requests_run_one_at_a_time_and_match_sequential(engine, mon
             with counter:
                 active -= 1
 
+    monkeypatch.setattr(engine, "_compiled", None)  # answers by its own `generate`, once its graphs are ready
     monkeypatch.setattr(engine.model, "generate", tracked_generate)
 
     results = [None, None]

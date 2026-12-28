@@ -4,6 +4,7 @@ Gemma 4 (SPEC S1.18, #307): its language model without the vision and audio towe
 work together where the supported releases do not.
 """
 import re
+import threading
 from contextlib import contextmanager
 
 MODEL_TYPES = ("gemma4_assistant", "gemma4_unified_assistant")
@@ -96,13 +97,19 @@ def only_accepted_kv(target, assistant):
     `generate` (transformers 5.19 to 5.27) cuts them to the length of the reply, which leaves one rejected
     token at the end, and all of them once a sliding-window layer is full. The reply stays right, as the
     target checks every token, but the drafts start from words that were taken back.
+
+    Only calls of this thread are changed: the compile in the background drafts with the same `assistant`.
     """
-    whole = {}
+    whole, own = {}, threading.get_ident()
 
     def remember(module, args, kwargs, outputs):
+        if threading.get_ident() != own:
+            return
         whole.update(outputs.shared_kv_states)
 
     def cut(module, args, kwargs):
+        if threading.get_ident() != own:
+            return
         # The drafter works at the position of the newest token, which the target has not read yet.
         accepted = int(kwargs["position_ids"].flatten()[-1])
         rejected = whole["full_attention"][0].shape[2] - accepted  # this kind holds every token read
