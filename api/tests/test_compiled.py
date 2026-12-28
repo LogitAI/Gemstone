@@ -214,7 +214,7 @@ def test_a_model_with_sliding_windows_gets_the_same_replies_from_its_graphs(tmp_
 
 
 def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
-    """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights). """
+    """ With `graphs_dir`; Gemma 4 with its drafter (both tiny, random weights), beside a model that batches. """
     import inspect
 
     import torch
@@ -232,6 +232,8 @@ def test_the_next_load_takes_the_graphs_of_the_last_one(tmp_path, monkeypatch):
         pytest.skip("this torchnative compiles nothing")
     if "cache_dir" not in inspect.signature(in_background).parameters:
         pytest.skip("this torchnative keeps no graphs (torchnative#639)")
+    from api.src.main import batch_attention
+    batch_attention._register()  # as an engine with batching does, for the whole process
     target, drafter, graphs = make_target(tmp_path / "target"), make_drafter(tmp_path / "drafter"), tmp_path / "graphs"
     want = None
     for load in (1, 2):
