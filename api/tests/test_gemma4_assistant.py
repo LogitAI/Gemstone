@@ -318,6 +318,20 @@ def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, 
         assert kvs[0].seq_length() == kvs[1].seq_length()
 
 
+def test_what_the_compile_hooks_is_not_the_drafter_of_the_requests(tiny):
+    """ torchnative hooks the drafter while it compiles. A request that met such a hook half registered failed. """
+    if tiny._compiled is None:
+        pytest.skip("only torchnative compiles in the background")
+    own, theirs = tiny._assistant_model, tiny._compiled_assistant
+    assert [a is b for a, b in zip(own.parameters(), theirs.parameters(), strict=True)].count(False) == 0
+    hook = theirs.register_forward_pre_hook(lambda _, args, kwargs: None, with_kwargs=True)
+    try:
+        assert hook.id in theirs._forward_pre_hooks and hook.id not in own._forward_pre_hooks
+        assert hook.id not in own._forward_pre_hooks_with_kwargs
+    finally:
+        hook.remove()
+
+
 @pytest.mark.parametrize("session", [False, True])
 def test_a_drafting_request_runs_on_the_compiled_model(tiny, monkeypatch, session):
     if tiny._compiled is None or not tiny._compiled_drafts:
