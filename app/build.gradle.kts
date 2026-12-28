@@ -43,8 +43,8 @@ python {
                 // #42 step 2: the engine itself. torchnative publishes a cp315t android_24_arm64_v8a wheel on PyPI
                 // from 0.1.0b12 (thisisthepy/torchnative#477, PR #478); the same version as uv.lock's floor (#74).
                 // A local build can still be passed with -Pgemstone.androidWheels=<dir> (find-links), never committed.
-                implementation("torchnative==0.1.0b12")
-                implementation("transformers==5.23.0")  // the version in uv.lock
+                implementation("torchnative==0.1.0b13")
+                implementation("transformers==5.26.0")  // the version in uv.lock
                 implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
                 implementation("requests")  // the tool modules import it (api/src/main/harness/tools)
             }

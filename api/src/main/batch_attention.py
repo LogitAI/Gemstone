@@ -123,4 +123,6 @@ def _register() -> None:
         return torch.cat(out, dim=1), None
 
     attention.of_all_requests = whole
-    ALL_ATTENTION_FUNCTIONS["sdpa"] = attention
+    # As transformers' own function and not as a user's (`ALL_ATTENTION_FUNCTIONS["sdpa"] = ...`): beside one of those
+    # torchnative keeps no compiled graphs, and every start would compile again. Without a batch this one is transformers'.
+    type(ALL_ATTENTION_FUNCTIONS).register("sdpa", attention)

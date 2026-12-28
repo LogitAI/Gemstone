@@ -15,6 +15,7 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 """
 from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
+import copy
 import inspect
 import itertools
 import logging
@@ -144,6 +145,7 @@ class Engine:
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
+    _compiled_assistant = None  # what it was compiled for: the drafter, with hooks of its own
     _in_parts: Optional[bool] = None  # whether long prompts are read in parts (S1.12); asked for at the first one
 
     def __init__(
@@ -261,7 +263,9 @@ class Engine:
         phases.mark("batching")
         if compiled and str(device) == "cpu":
             self._graphs_were_kept = graphs_dir is not None and os.path.isdir(graphs_dir) and bool(os.listdir(graphs_dir))
-            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model, graphs_dir)
+            if self._assistant_model is not None:
+                self._compiled_assistant = _with_own_hooks(self._assistant_model)
+            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._compiled_assistant, graphs_dir)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -547,6 +551,8 @@ class Engine:
             takes = not kwargs or self._compiled_drafts and set(kwargs) == {"assistant_model"}
             if fast is not None and takes and fast.torchnative_compile["background"].ready:
                 model = fast
+                if "assistant_model" in kwargs:
+                    kwargs = {**kwargs, "assistant_model": self._compiled_assistant}
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
             # Reading in parts costs a little, so only where a later request can go on from them, or where another one
             # may take the model over between two (what the batch serves keeps keys and values by position). What decides
@@ -672,6 +678,19 @@ class Engine:
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted, turn)
 
 
+def _with_own_hooks(module):
+    """
+    `module` once more, on the same weights and submodules, whose hooks are its own. The compile in the background drafts
+    while requests do, and torchnative (0.1.0b13) hooks the drafter for that. torch enters a hook before it notes that the
+    hook takes `kwargs`, so a request in between got a `TypeError`.
+    """
+    twin = copy.copy(module)
+    for name, value in vars(twin).items():
+        if name.endswith(("_hooks", "_hooks_with_kwargs", "_hooks_always_called")) and isinstance(value, dict):
+            vars(twin)[name] = type(value)()
+    return twin
+
+
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
@@ -709,7 +728,9 @@ def _only_uncached_input(model):
     time and changes the reply. The last position says how long the whole sequence is, so what the cache
     does not hold is new. A forward that is right already is left alone.
     """
-    def trim(_, args, kwargs):
+    def trim(_, args, kwargs=None):
+        if kwargs is None:  # another thread's call, while torch has the hook but not yet that it takes `kwargs`
+            return None
         ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
         cache = kwargs.get(cache_argument())
         if ids is None or cache is None or positions is None:
