@@ -469,12 +469,13 @@ speed counts most. When a second one comes that the batch can serve, both go on 
   answer still never depends on earlier requests.
 - **In a batch every request attends to its own keys only** (#365, `api/src/main/batch_attention.py`). transformers lays
   the requests behind each other and hides them from each other with a mask, so that each reads the keys of all. Here
-  the attention is computed request by request, which is less work, and its sums do not depend on who else is there.
-  The keys and values of a request lie in one piece that grows with it, 512 tokens at a time, and are freed when it or the
-  batch ends. transformers keeps them in pages and copies all of them together for each layer in each step; its pages are only counted
-  now, not written. Not so with `eager_paged` and in the layers with a sliding window. When the pages run out, transformers
-  starts a request anew, as before.
-  Three requests of about 1,520 tokens: a step takes 70 ms instead of 223, two 61 instead of 149, one 45 instead of 87
+  the attention is computed request by request, which is less work, and its sums do not depend on who else is there. The
+  keys and values of a request lie in one piece that grows with it, up to a quarter more than it holds, and are freed
+  when it or the batch ends. transformers keeps them in pages and copies all of them together for each layer in each
+  step; its pages are only counted now, not written. Not so with `eager_paged` and in the layers with a sliding window.
+  Where transformers' cache is not as expected (checked when the model is loaded) or layers share their keys, its own
+  attention stays, with a line in the log. When the pages run out, transformers starts a request anew, as before. Three
+  requests of about 1,520 tokens: a step takes 70 ms instead of 223, two 61 instead of 149, one 45 instead of 87
   ([`serving/engine.md`](serving/engine.md) §7.2.2).
 - A request that joins a running batch stays in it, also when it is the last one.
 - `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).

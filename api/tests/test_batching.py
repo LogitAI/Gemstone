@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from api.tests.conftest import ALLOW_DOWNLOAD, CHAT_TEMPLATE, TEST_DEVICE, TEST_MODEL
+
 # On torchnative these skip, naming the reason, when the build cannot batch (conftest.py).
 pytestmark = pytest.mark.needs_batching
 
@@ -263,21 +265,24 @@ def test_a_request_in_a_batch_attends_to_its_own_keys_only(engine, monkeypatch):
         messages, chat_template=engine.chat_template, add_generation_prompt=True, tokenize=False))["input_ids"])
     whole = {size(messages) + step for messages, kwargs in calls for step in range(kwargs["max_new_tokens"])}  # 0: a prompt whose last token came alone
     assert {keys for keys, _ in seen} <= whole
+    # And each step of each request is a call of its own: with one call for all, these would be missing.
+    assert {size(messages) + step for messages, kwargs in calls for step in range(1, kwargs["max_new_tokens"] - 1)} <= {keys for keys, _ in seen}
     # Nothing is copied together for a step: every layer reads the same memory again, and a few of them per request.
     assert len({place for _, place in seen}) < len(seen) / 4
-    assert not hasattr(engine._batcher.manager.batch_processor.cache, "own_keys")  # freed with the batch
+    assert engine._batcher.manager.batch_processor.cache.own_keys == {}  # freed with the batch
 
 
 def test_the_keys_of_a_request_grow_and_never_belong_to_another():
     import torch
     from types import SimpleNamespace
-    from api.src.main.batch_attention import STEP, _OwnKeys
+    from api.src.main.batch_attention import _OwnKeys, _room
 
     allocator = SimpleNamespace(block_physical_stride=10, block_table={"a": [0, 2], "b": [1]})
-    own, given = _OwnKeys(allocator), torch.randn(1, 2, STEP + 40, 4)
-    for start, end in ((0, 30), (30, STEP), (STEP, STEP + 1), (STEP + 1, STEP + 40)):
+    own, given = _OwnKeys(allocator), torch.randn(1, 2, 400, 4)
+    for start, end in ((0, 30), (30, 64), (64, 65), (65, 400)):
         key, value = own.add(0, start, given[:, :, start:end], -given[:, :, start:end])
         assert torch.equal(key, given[:, :, :end]) and torch.equal(value, -given[:, :, :end])
+    assert own.held[0][0][0].shape[2] == _room(400) == 512  # what it holds beyond its tokens is a quarter, and never a page more
     own.add(10, 0, given[:, :, :5], given[:, :, :5])
     assert set(own.held) == {0, 10}
     del allocator.block_table["a"]  # it has ended, and "c" gets its place
@@ -286,3 +291,51 @@ def test_the_keys_of_a_request_grow_and_never_belong_to_another():
     assert torch.equal(key, given[:, :, 7:9])
     with pytest.raises(RuntimeError, match="tokens in the cache"):
         own.add(0, 5, given[:, :, :1], given[:, :, :1])
+
+
+def test_a_transformers_that_keeps_its_pages_another_way_keeps_its_own_attention(caplog):
+    from types import SimpleNamespace
+    from api.src.main.batch_attention import attend_to_own_keys
+
+    def update(key_states, value_states, layer_idx, kwargs):
+        raise AssertionError("not called here")
+
+    fine = SimpleNamespace(block_physical_stride=10, block_table={}, index=0, layer_type="full_attention")
+    assert attend_to_own_keys(SimpleNamespace(layer_to_allocator={0: fine}, update=update))
+    shares = SimpleNamespace(num_kv_shared_layers=2)  # its last layers read the keys of others, without `update`
+    assert not attend_to_own_keys(SimpleNamespace(layer_to_allocator={0: fine}, update=update), shares)
+    without = SimpleNamespace(block_physical_stride=10, index=0, layer_type="full_attention")
+    for cache in (SimpleNamespace(), SimpleNamespace(layer_to_allocator={}, update=update), SimpleNamespace(layer_to_allocator={0: fine}),
+                  SimpleNamespace(layer_to_allocator={0: fine, 1: without}, update=update),
+                  SimpleNamespace(layer_to_allocator={0: fine}, update=lambda keys, values, layer: None)):
+        assert not attend_to_own_keys(cache) and not hasattr(cache, "own_keys")
+    assert "slower attention" in caplog.text
+
+
+@pytest.mark.real_model
+def test_requests_that_do_not_fit_together_answer_as_if_alone():
+    """ transformers' pages are the limit, as before: when they run out, it starts one of the requests anew. """
+    import torch
+    from api.src.main.batch_attention import _OwnKeys
+    from api.src.main.engine import Engine
+
+    small = Engine(TEST_MODEL, dtype=torch.float32, device=TEST_DEVICE, chat_template=CHAT_TEMPLATE,
+                   local_files_only=not ALLOW_DOWNLOAD, kv_cache_tokens=256, compiled=False)
+    small.alone_first = False
+    calls = [([{"role": "user", "content": f"{start} " + "and then the house in the forest was quiet " * 11}], dict(max_new_tokens=60))
+             for start in ("One", "Two")]  # two pages of 64 tokens each, then three: four are there
+    alone = [generate(small, messages, **kwargs) for messages, kwargs in calls]
+    begun, add = [], _OwnKeys.add
+
+    def watching(own, place, past, key, value):
+        begun.append(past == 0)
+        return add(own, place, past, key, value)
+
+    _OwnKeys.add = watching
+    try:
+        chunks, _ = run_concurrently(small, calls)
+    finally:
+        _OwnKeys.add = add
+        small.close()
+    assert ["".join(c) for c in chunks] == alone
+    assert sum(begun) > len(calls) * small.model.config.num_hidden_layers, "none was started anew: they fitted"
