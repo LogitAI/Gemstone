@@ -103,6 +103,7 @@ def main():
         )
         if batching and not engine.batching:
             print(f"batching unavailable: {engine.batching_unavailable}")
+        engine.alone_first = False  # "1 request" and "sequential" are the batch with one request in it
         run(engine, prompts[:1], 8, False)  # warm-up
         for label, concurrent, limit in cases:
             generated, elapsed = run(engine, prompts[:limit], args.tokens, concurrent)

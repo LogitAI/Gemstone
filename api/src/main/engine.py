@@ -24,7 +24,8 @@ import random
 import threading
 import time
 
-from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, takes_static_cache
+from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
+from .prefix_cache import PART, PrefixCaches, new_cache, parts
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
@@ -38,6 +39,14 @@ class ModelBusy(TimeoutError):
     A request waited `queue_timeout` for the model (or a load waited `load_timeout` for room, see
     the registry) and it stayed busy: the APIs answer 503 and the WebSocket closes with 1013.
     """
+
+
+class PromptTooLong(ValueError):
+    """ The prompt leaves no room for an answer in the model's context. Raised before anything is generated. """
+
+    def __init__(self, prompt_tokens: int, context_length: int):
+        super().__init__(f"The prompt ({prompt_tokens} tokens) exceeds the context length ({context_length} tokens).")
+        self.prompt_tokens, self.context_length = prompt_tokens, context_length
 
 
 def queue_timeout_default() -> float:
@@ -129,10 +138,12 @@ class Engine:
     stream is closed (#35); in a batch only that request is removed.
     """
 
+    alone_first = True  # a request that finds the model free runs alone until another one comes (S1.12)
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
+    _in_parts: Optional[bool] = None  # whether long prompts are read in parts (S1.12); asked for at the first one
 
     def __init__(
         self,
@@ -221,6 +232,8 @@ class Engine:
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
+        from .settings import prefix_caches, prefix_kv_memory
+        self._prefixes = PrefixCaches(prefix_kv_memory(), prefix_caches())
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -273,9 +286,16 @@ class Engine:
         if self._compiled is not None:
             fast, self._compiled = self._compiled, None
             fast.torchnative_compile["background"].stop()
+        self._prefixes.clear()
         if self._batcher is not None:
             batcher, self._batcher = self._batcher, None
             batcher.close()
+
+    def _reads_in_parts(self) -> bool:
+        """ Whether the model's cache can be filled part by part: every layer keeps keys and values by position. """
+        if self._in_parts is None:
+            self._in_parts = takes_static_cache(self.model)
+        return self._in_parts
 
     def _wait(self) -> Optional[float]:
         """ The longest a request waits for the model (None: without a limit). """
@@ -328,6 +348,8 @@ class Engine:
         chat_template_kwargs: Optional[Dict[str, Any]] = None,
         session_kv: Optional[Any] = None,
         draft: Optional[bool] = None,
+        settled: Optional[Dict[str, Any]] = None,
+        prefix_owner: Optional[str] = None,
         **kwargs
     ) -> Generator[str, None, None]:
         """
@@ -341,7 +363,12 @@ class Engine:
         length, but when the request can join the batch, up to what the paged KV cache holds
         (`min(context length, kv_cache_tokens)` in total with the prompt), so a request that sets
         no limit still batches. A request that sets a larger limit explicitly takes the exclusive
-        path. A request that waits for the model longer than `queue_timeout` raises `ModelBusy`.
+        path. A limit larger than the room the prompt leaves in the context ends at that room; a prompt
+        that leaves none raises `PromptTooLong`. `settled`, when given, gets the limit in force as
+        `max_new_tokens`, so that a caller can tell an answer that was cut from one that ended.
+        `prefix_owner`, for the exclusive path: the prompt may begin with what an earlier request of the same
+        owner read, and is kept for the next one (`prefix_cache.py`). The answer is the same without it.
+        A request that waits for the model longer than `queue_timeout` raises `ModelBusy`.
 
         The request joins the running batch unless it needs something the batch does not do, in
         which case it takes the exclusive path (`model.generate`, alone, as in M1):
@@ -382,18 +409,23 @@ class Engine:
         prompt_length = len(input_ids)
         batcher = self._batcher
         batchable = batcher is not None and session_kv is None and typical_p == 1.0 and repeat_penalty == 1.0 and plain
+        room = None if self.context_length is None else self.context_length - prompt_length
+        if room is not None and room <= 0:
+            raise PromptTooLong(prompt_length, self.context_length)
         if max_new_tokens <= 0:
-            if self.context_length is None:
+            if room is None:
                 raise ValueError("max_new_tokens must be positive when the context length is unknown.")
-            max_new_tokens = self.context_length - prompt_length
+            max_new_tokens = room
             if batchable:
                 # No limit was set: take what the paged KV cache can hold, so the request batches.
                 # A prompt that already fills the cache cannot, and runs exclusive up to the context.
                 fitting = min(self.context_length, batcher.kv_cache_tokens) - prompt_length
                 if fitting > 0:
                     max_new_tokens = fitting
-        if max_new_tokens <= 0:
-            raise ValueError(f"The prompt ({prompt_length} tokens) exceeds the token limit ({self.context_length}).")
+        elif room is not None:
+            max_new_tokens = min(max_new_tokens, room)
+        if settled is not None:
+            settled["max_new_tokens"] = max_new_tokens
 
         params = None  # what the batch needs to serve the request
         if batchable and batcher.fits(prompt_length + max_new_tokens):
@@ -409,13 +441,12 @@ class Engine:
                 )
             else:
                 params = dict(_GREEDY)
+        alone = (input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
+                 kwargs, session_kv, params, pace, prefix_owner)
         if params is not None and not draft:
-            chunks = batcher.stream(input_ids, max_new_tokens, params, cancel)
+            chunks = self._alone_or_batched(alone, batcher.stream(input_ids, max_new_tokens, params, cancel))
         else:
-            chunks = self._generate_exclusive(
-                input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                kwargs, session_kv, params, pace,
-            )
+            chunks = self._generate_exclusive(*alone)
         if timed is not None:
             chunks = timed(chunks, self.tokenizer, lambda: self._gate.look()[0] == visits + 1)
         fast = self._compiled
@@ -441,21 +472,32 @@ class Engine:
                 break
         self._graphs_were_kept = False  # one wait for each load
 
+    def _alone_or_batched(self, alone: tuple, batched) -> Generator[str, None, None]:
+        """ A request that finds the model free runs alone, which is faster, until another one comes; else in the batch. """
+        with self._gate.at_once() if self.alone_first else nullcontext() as share:
+            if share is not None:
+                yield from self._generate_exclusive(*alone, share=share)
+                return
+        yield from batched
+
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None, batch_params=None, pace=None,
+        kwargs, session_kv=None, batch_params=None, pace=None, prefix_owner=None, share=None,
     ) -> Generator[str, None, None]:
         """
         One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
         the model up at the next step's end when another request waits to join the batch, and goes on in it.
         With `pace` a drafting reply that turns out slower than one without the drafter goes on without it.
+        A long prompt is read in parts, of which `prefix_owner` may have some from an earlier request, and between
+        which it can be given up as well. `share`: the caller holds the gate already, and this is what it gave.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
         gate, batcher, stop = self._gate, self._batcher, threading.Event()
         prompt_length = len(input_ids)
-        accepted: List[int] = []  # the reply's tokens at the hand-over; empty: there was none
+        accepted: List[int] = []  # the reply's tokens at the hand-over
+        given_up = threading.Event()  # there was a hand-over
         ends = ()  # the tokens that end a reply, asked for only where one may be given up and continued
         if pace is not None:
             eos = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
@@ -475,10 +517,11 @@ class Engine:
                 if len(tokens) >= max_new_tokens or tokens[-1] in batcher.eos_tokens:
                     return False  # the reply is complete: `generate` ends it
                 accepted.extend(tokens)
+                given_up.set()
                 return True
 
         kv_lock = getattr(session_kv, "lock", None) or nullcontext()
-        with kv_lock, gate.exclusive(self._wait()) as share:
+        with kv_lock, gate.exclusive(self._wait()) if share is None else nullcontext(share) as share:
             inputs = torch.tensor([input_ids], dtype=torch.long, device=self.model.device)
             if batch_params is None:
                 streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
@@ -504,6 +547,19 @@ class Engine:
             if fast is not None and takes and fast.torchnative_compile["background"].ready:
                 model = fast
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
+            # Reading in parts costs a little, so only where a later request can go on from them, or where another one
+            # may take the model over between two (what the batch serves keeps keys and values by position). What decides
+            # it is the request and the settings, never an earlier one.
+            in_parts = session_kv is None and pace is None and not kwargs and prompt_length > PART
+            keeps = (in_parts and prefix_owner is not None and self._prefixes.on and self._reads_in_parts()
+                     and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
+            in_parts = in_parts and (keeps or batch_params is not None)
+            held, compiled = 0, model is not self.model
+            if in_parts:
+                if keeps:
+                    past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
+                if not compiled:
+                    past_kv = generation_kwargs[cache_argument()] = past_kv if past_kv is not None else new_cache(model)
             if model is not self.model:
                 generation_kwargs[cache_argument()] = static_cache(model, prompt_length + max_new_tokens, past_kv)
             if session_kv is not None:
@@ -541,7 +597,24 @@ class Engine:
                             model.generate(input_ids=inputs[:, :1], attention_mask=torch.ones_like(inputs[:, :1]),
                                            max_new_tokens=1, do_sample=False,
                                            pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
-                        result = model.generate(**generation_kwargs)
+                        read, result = held, None
+                        for end in parts(held, prompt_length) if in_parts else ():
+                            if stop.is_set() or (cancel is not None and cancel.is_set()):
+                                break
+                            if batch_params is not None and gate.batch_waits():
+                                given_up.set()
+                                break
+                            model.generate(input_ids=inputs[:, :end], attention_mask=torch.ones_like(inputs[:, :end]),
+                                           max_new_tokens=1, do_sample=False,
+                                           pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
+                            read = end
+                        else:
+                            result = model.generate(**generation_kwargs)
+                        if keeps:
+                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache)
+                        if result is None:  # cancelled or given up between two parts of the prompt
+                            streamer.end()
+                            return
                     if pace is not None and pace.gave_up:
                         rest = {k: v for k, v in generation_kwargs.items() if k not in ("assistant_model", "speculation_type")}
                         so_far = result.sequences
@@ -578,7 +651,7 @@ class Engine:
                     for new in streamer:
                         tokens += new
                         yield from reply.more(tokens)
-                    if not accepted:
+                    if not given_up.is_set():
                         yield from reply.more(tokens, done=True)
                 exhausted = True
             finally:
@@ -591,10 +664,11 @@ class Engine:
                 self._speeds.drafted(pace.gave_up)
             if failure:
                 raise failure[0]
-            if accepted:
+            if given_up.is_set():
+                batcher.moving = turn = _Turn(len(input_ids) + len(accepted))
                 share(batcher.start, batcher.stop)
                 yield from batcher.run(
-                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted)
+                    input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted, turn)
 
 
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
@@ -917,6 +991,20 @@ class _Gate:
             return self._shared_waiting > 0 and self._exclusive_waiting == 0
 
     @contextmanager
+    def at_once(self):
+        """ `exclusive` for a holder that finds the gate free; for any other one nothing, and it gives None. """
+        with self._cond:
+            free = not (self._exclusive or self._shared or self._exclusive_waiting or self._shared_waiting)
+            if free:
+                self._visits += 1
+                self._exclusive = True
+        if not free:
+            yield None
+            return
+        with self._held() as share:
+            yield share
+
+    @contextmanager
     def exclusive(self, timeout: Optional[float] = None):
         """
         Wait up to `timeout` seconds (None: without a limit) for the gate, else raise `ModelBusy`.
@@ -934,6 +1022,11 @@ class _Gate:
             if not taken:
                 raise ModelBusy(f"server busy: the model was not free within {timeout:g}s.")
             self._exclusive = True
+        with self._held() as share:
+            yield share
+
+    @contextmanager
+    def _held(self):
         leave = None
 
         def share(on_first, on_last):
@@ -1025,6 +1118,39 @@ class _BatchingUnavailable(Exception):
     pass
 
 
+class _Turn:
+    """
+    Who goes first when a request moves into the batch because another one came. The batch reads its prompts in the
+    order they come, and the one that moves in must be read again: so a shorter one goes before it, a longer one after.
+    """
+
+    most = 0.5  # seconds to wait for the other one, whose thread may be slow
+
+    def __init__(self, length: int):
+        self.length = length
+        self._other, self._in = threading.Event(), threading.Event()
+
+    @contextmanager
+    def other(self, length: int):
+        """ Around the other request's entry. """
+        if length > self.length:
+            self._other.set()
+            self._in.wait(self.most)
+        try:
+            yield
+        finally:
+            self._other.set()
+
+    @contextmanager
+    def moving(self):
+        """ Around the entry of the one that moves in. """
+        self._other.wait(self.most)
+        try:
+            yield
+        finally:
+            self._in.set()
+
+
 class _Batcher:
     """
     One `ContinuousBatchingManager` per engine.
@@ -1098,6 +1224,7 @@ class _Batcher:
         self._queues: Dict[str, queue.Queue] = {}
         self._queues_lock = threading.Lock()
         self._dispatcher: Optional[threading.Thread] = None
+        self.moving: Optional[_Turn] = None  # a request moves in, and the next one that comes sorts itself in
 
     def fits(self, total_tokens: int) -> bool:
         """ Whether one request of this many tokens fits in the paged KV cache by itself. """
@@ -1153,10 +1280,10 @@ class _Batcher:
         with self._gate.shared(self.start, self.stop, self.queue_timeout):
             yield from self.run(input_ids, max_new_tokens, params, cancel, _ReplyText(self.tokenizer))
 
-    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=()) -> Generator[str, None, None]:
+    def run(self, input_ids, max_new_tokens, params, cancel, reply, before=(), turn=None) -> Generator[str, None, None]:
         """
         One request of a sharer of the gate. `before`: the tokens of the reply that `input_ids` ends with,
-        generated elsewhere; `reply` knows how much of their text was given out.
+        generated elsewhere; `reply` knows how much of their text was given out. `turn`: it moves in with this.
         """
         request_id = _next_request_id()
         with self._queues_lock:
@@ -1165,14 +1292,20 @@ class _Batcher:
         if before and params["seed"] >= 0:
             _SAMPLER_STATE.skip(request_id, params["seed"], len(before))
         try:
-            added = self.manager.add_request(
-                input_ids=list(input_ids),
-                request_id=request_id,
-                max_new_tokens=max_new_tokens,
-                streaming=True,
-                eos_token_id=self._eos,
-                **params,
-            )
+            if turn is not None:
+                entry = turn.moving()
+            else:
+                turn, self.moving = self.moving, None
+                entry = turn.other(len(input_ids)) if turn is not None else nullcontext()
+            with entry:
+                added = self.manager.add_request(
+                    input_ids=list(input_ids),
+                    request_id=request_id,
+                    max_new_tokens=max_new_tokens,
+                    streaming=True,
+                    eos_token_id=self._eos,
+                    **params,
+                )
             if added is None:
                 raise RuntimeError("The continuous-batching loop did not accept the request.")
 

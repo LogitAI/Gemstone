@@ -73,11 +73,10 @@ def test_a_conversation_keeps_its_time_and_its_kv_cache_from_one_message_to_the_
 
 @pytest.mark.parametrize("history", [[], [{"role": "user", "content": "Another"}, {"role": "assistant", "content": "One"}]])
 def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(setup, history, monkeypatch):
-    from api.src.main import settings
     from api.src.main.settings import Session
 
     times = iter(("Monday. ", "Tuesday. "))
-    monkeypatch.setattr(settings, "time_prefix", lambda: next(times))
+    monkeypatch.setattr(inapp, "time_prefix", lambda created: next(times))
     reg = setup["registry"]
     list(inapp.chat(QWEN, [], "Hi", registry=reg))
     last = inapp._talk["id"]
@@ -91,7 +90,7 @@ def test_another_conversation_starts_afresh_and_the_last_ones_session_is_closed(
 
 
 def test_conversations_begin_with_the_same_messages_up_to_the_time():
-    from api.src.main.models.config import ChatHistory
+    from api.src.main.harness import ChatHistory
 
     one, two = [ChatHistory(time_prefix=time).create_prompt("You are kind.", "Hi") for time in ("Monday. ", "Tuesday. ")]
     assert [m["role"] for m in one] == ["system", "system", "user"]
@@ -205,7 +204,7 @@ def test_pull_steps_report_the_files_and_delete_removes_the_model(setup):
 
 def test_the_time_a_conversation_names_is_one_short_line():
     from datetime import datetime, timedelta, timezone
-    from api.src.main.models.config import time_prefix
+    from api.src.main.harness import time_prefix
 
     now = datetime(2026, 12, 27, 22, 52, 46, 688791, tzinfo=timezone(timedelta(hours=9), "KST"))
     text, here = time_prefix(now), now.astimezone()  # in the zone of the machine the test runs on

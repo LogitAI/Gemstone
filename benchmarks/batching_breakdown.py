@@ -478,6 +478,7 @@ def measure_engine(concurrency, tokens, attn, dtype, device, warmup_tokens, prof
         )
         if not engine.batching:
             raise RuntimeError(f"batching unavailable: {engine.batching_unavailable}")
+        engine.alone_first = False  # one request, in the batch
         # The model forward and the tokenizer's decode are instance attributes, so only this engine
         # is clocked: `nn.Module.__call__` reads `self.forward`, `_Batcher.stream` reads `tokenizer.decode`.
         engine.model.forward = timed("model", engine.model.forward, timings["model"])

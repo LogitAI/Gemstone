@@ -3,9 +3,8 @@ Reasoning and tool tags reach the app as frames of their own (SPEC S1.4, #112): 
 `<think>` and `</think>` exactly, and the one-at-a-time path's streamer glues them to whitespace
 (`'<think>\n'`, `'</think>\n\n'`).
 """
+from api.src.main.harness import ChatHistory, Harness
 from api.src.main.models.base import BaseModel
-from api.src.main.models.config import ChatHistory
-from api.src.main.utils import FunctionCalling
 
 
 class ScriptedEngine:
@@ -18,12 +17,11 @@ class ScriptedEngine:
 
 class Plain(BaseModel):
     model_id = "test"
-    supported_tools = FunctionCalling.DISABLED
 
 
 def frames(chunks):
     model = Plain(engine=ScriptedEngine(chunks))
-    return [f for f in model.chat(ChatHistory(), "Hi", tools=[]) if f]
+    return [f for f in Harness(model).chat(ChatHistory(), "Hi", tools=[]) if f]
 
 
 def test_think_tags_glued_to_whitespace_become_their_own_frames():

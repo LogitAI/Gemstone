@@ -140,9 +140,9 @@ def test_reasoning_is_moved_out_of_content(client, fake):
 
 
 def test_tool_call_is_returned_not_executed(client, fake, monkeypatch):
-    from api.src.main.models import base
+    from api.src.main.harness import Harness
     executed = []
-    monkeypatch.setattr(base.BaseModel, "parse_tool_calling", lambda *a, **k: executed.append(a))
+    monkeypatch.setattr(Harness, "parse_tool_calling", lambda *a, **k: executed.append(a))
     fake.chunks = TOOL_CALL_CHUNKS
 
     body = chat(client, tools=[WEATHER_TOOL]).json()

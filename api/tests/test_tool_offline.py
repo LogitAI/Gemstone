@@ -10,7 +10,8 @@ import time
 import pytest
 import requests
 
-from api.src.main.utils import FunctionCalling, FunctionCallResult, FunctionSchema
+from api.src.main.harness.calls import FunctionCallResult
+from api.src.main.harness.tools import FunctionCalling, FunctionSchema
 
 # What urllib3 and requests say when there is no network: DNS fails, or nothing answers.
 NO_NETWORK = [

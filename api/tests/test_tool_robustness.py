@@ -8,10 +8,11 @@ import time
 
 import pytest
 
+from api.src.main.harness import ChatHistory, Harness, Profile
+from api.src.main.harness.calls import FunctionCallResult
+from api.src.main.harness.tools import FunctionCalling, FunctionSchema
+from api.src.main.harness.tools.calculator import calculate
 from api.src.main.models.base import BaseModel
-from api.src.main.models.config import ChatHistory
-from api.src.main.utils import FunctionCalling, FunctionCallResult, FunctionSchema
-from api.src.main.utils.calculator import calculate
 
 
 def staged(calling, implementations=None, timeout=None):
@@ -61,12 +62,11 @@ class ScriptedEngine:
 def make_model(first, **tools):
     class FakeModel(BaseModel):
         model_id = "fake"
-        supported_tools = FunctionCalling(
-            schemas=[FunctionSchema(name=n, description="", parameters={}) for n in tools],
-            implementations=tools,
-        )
 
-    return FakeModel(engine=ScriptedEngine(first))
+    return Harness(FakeModel(engine=ScriptedEngine(first)), Profile(tools=FunctionCalling(
+        schemas=[FunctionSchema(name=n, description="", parameters={}) for n in tools],
+        implementations=tools,
+    )))
 
 
 def test_chat_survives_a_broken_tool_call():

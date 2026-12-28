@@ -34,6 +34,14 @@ Cross-device sync ([#167](https://github.com/LogitAI/Gemstone/issues/167)) and a
 
 ### Changed
 
+- **A request that is alone is answered faster, and its text can depend on whether another one comes.** A
+  request that finds the model free runs alone and moves into the batch when a second one comes
+  ([#358](https://github.com/LogitAI/Gemstone/issues/358)). The two ways round differently, so also a greedy or a
+  seeded answer may go on with other words when somebody else asks at the same time. What was sent never changes, and an
+  answer never depends on earlier requests.
+- **Long prompts are read in parts of 512 tokens**, so that the next request of the same client can go on from
+  them. An answer can differ once from the one the version before gave.
+
 - **Seeded sampling on the exclusive path gives different text, once.** The engine's exclusive
   path now samples with the same per-request sampler as continuous batching instead of
   `torch.manual_seed` and `generate`'s own sampling ([#182](https://github.com/LogitAI/Gemstone/issues/182)).

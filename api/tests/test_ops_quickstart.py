@@ -157,7 +157,7 @@ def test_shutdown_closes_loaded_engines(monkeypatch):
 # -- web_search and dependencies -------------------------------------------------------------------
 
 def test_web_search_loads_dotenv_once():
-    src = (ROOT / "api/src/main/utils/web_search.py").read_text()
+    src = (ROOT / "api/src/main/harness/tools/web_search.py").read_text()
     assert src.count("load_dotenv()") == 1
 
 

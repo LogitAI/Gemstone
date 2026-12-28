@@ -23,7 +23,7 @@ import threading
 from typing import Dict, Iterator, List, Optional, Union
 
 from . import registry as registry_module
-from .models.config import ChatHistory
+from .harness import ChatHistory, Harness, time_prefix
 from .registry import CATALOGUE, DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
 
 
@@ -158,8 +158,13 @@ def prepare(model_id: str, registry=None) -> bool:
 
 
 def release_memory(registry=None) -> bool:
-    """ Unload the models unless one is answering: the device runs short of memory, or the app is not in use. """
-    return _registry(registry).unload_idle()
+    """
+    Unload the models unless one is answering: the device runs short of memory, or the app is not in use. One that
+    answers lets go of the prompts it kept (S1.12).
+    """
+    reg = _registry(registry)
+    reg.forget_prompts()
+    return reg.unload_idle()
 
 
 def offers(registry=None) -> List[dict]:
@@ -246,10 +251,11 @@ def chat(model_id: str, history: List[dict], message: str, registry=None,
     tokens = None
     try:
         session = _session_for(hf_id, history, message)
-        chat_history = ChatHistory(time_prefix=session.created_prefix)
+        chat_history = ChatHistory(time_prefix=time_prefix(session.created))
         chat_history.extend(history)
-        tokens = lease.model.chat(chat_history, message, cancel=cancel,
-                                  tool_call_caches=session.tool_call_caches, session_kv=session.kv_cache)
+        tokens = Harness(lease.model).chat(chat_history, message, cancel=cancel,
+                                           tool_call_caches=session.tool_call_caches,
+                                           tool_result_views=session.tool_result_views, session_kv=session.kv_cache)
         for token in tokens:
             if token:
                 yield token

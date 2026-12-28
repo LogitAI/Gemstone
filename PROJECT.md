@@ -26,7 +26,7 @@ INTENT, SPEC 순으로 그쪽이 이긴다.
 | OpenAI 호환 API (`/v1`, tool call pass-through) | 부분, 테스트 있음 | `openai_api.py` (#88). n>1, logprobs, embeddings 없음 |
 | Ollama 호환 API (핵심 8개 + copy/create/embed, 여러 상주 모델) | 부분, 테스트 있음 | `ollama_api.py` (#90, #75). push 는 501, Modelfile·template·blobs·format 없음 |
 | WebSocket 스트리밍 채팅 (`/api/chat/streaming`) | 구현, 테스트 있음 | `server.py`. 연결이 끊기면 생성 중단 |
-| 도구 호출과 세션별 결과 캐시 | 구현, 캐시는 테스트 있음 | `utils/` (#87, PR #53 기능 이식) |
+| 도구 호출과 세션별 결과 캐시 | 구현, 캐시는 테스트 있음 | `harness/` (#87, PR #53 기능 이식) |
 | 4비트 가중치 · GGUF | 부분 | `GEMSTONE_QUANTIZATION=q4_k`(torchnative, SPEC S1.16), 품질 기준은 `test_quantization.py`. GGUF 파일은 아직 (#67) |
 | GGUF · BIN · GPTQ 백엔드, Llama 3.1, 옛 `POST /api/chat`·`/api/hello` | **제거됨** | #85, #90 |
 | 세션 API | 구현, 테스트 있음 | `server.py`, `settings.py`. 오류 상태 코드와 모델 이름 검증은 #97 에서, 세션 맵 잠금은 #180 에서 고쳤다. 유휴 만료(`GEMSTONE_SESSION_TTL`)와 세션 id 유일성까지 테스트가 있다 |
@@ -56,7 +56,7 @@ api/                Python 3.13+ 모델 서빙 서버 (표준 인터프리터는
   src/main/models/        모델 정의 (qwen3)
   src/main/engine.py      서빙 엔진 (transformers, PyTorch 또는 torchnative 위)
   tests/                  pytest (실제 모델 SmolLM2-135M 사용)
-  src/main/utils/         도구 구현과 도구 호출 루프
+  src/main/harness/       자체 하네스: 지시문, 도구, 도구 호출 루프
   src/main/static/        Brython 테스트 페이지 (`/chat`)
   src/main/webpack/       빌드된 Wasm 클라이언트 (`/`)
 docs/               INTENT, SPEC, locale/, guide/ (GitHub Pages), serving/ (서빙 엔진 결정 기록), build/

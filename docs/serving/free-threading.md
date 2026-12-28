@@ -4,7 +4,9 @@ Concurrency review of the Python API for issue #177. Free-threaded CPython 3.15t
 standard interpreter for the torchnative path since 2026-10-17 (#188), and for upstream PyTorch (`torch`, `cuda`
 extras) since 2026-12-01 (team leader, #178). Native wheels are tracked in #178. This file lists every place in `api/src/main/` where state is
 shared between threads or where code leans on the GIL, with a verdict for each. Line numbers are
-from `develop` at b55520e (2026-10-17). Third-party code was read in transformers 5.18.0.
+from `develop` at b55520e (2026-10-17). Since then `utils/__init__.py` became `harness/calls.py`,
+`utils/cache.py` `harness/tools/stored.py`, the other tools `harness/tools/`, and the loop of
+`models/base.py` `harness/loop.py`. Third-party code was read in transformers 5.18.0.
 
 Verdictal review and automated stress tests (`api/tests/test_free_threading.py` covering the GIL guard and FT1 through FT3 for issue #177). Verdicts: **safe** (locks or the design already cover it), **lock** (needs a lock), **test**
 (probably safe, needs a stress test on 3.15t), **upstream** (third-party, check upstream). **fixed**

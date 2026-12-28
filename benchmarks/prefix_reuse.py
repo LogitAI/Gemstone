@@ -131,6 +131,7 @@ def main():
         if not engine.batching:
             print(f"batching unavailable: {engine.batching_unavailable}")
             return
+        engine.alone_first = False  # the batch's own prefix sharing is what this measures
         list(engine([{"role": "user", "content": "Hi"}], temperature=0, max_new_tokens=4))  # warm-up
         if on:
             results["on, cold"] = play(engine, matches, system, args.tokens, turns)

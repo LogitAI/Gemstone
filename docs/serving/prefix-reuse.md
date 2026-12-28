@@ -1,5 +1,7 @@
 # Reusing the prefix KV across turns
 
+The public routes reuse a prefix too since #358, on the exclusive path and bit for bit: SPEC S1.12.
+
 Design note for #211, which replaces #37. Status: `implemented` (per-session `DynamicCache` reuse on S1.4 WebSocket chats; continuous-batching `allow_block_sharing` kept off on S1.12).
 
 ## The problem

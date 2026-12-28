@@ -46,7 +46,7 @@ python {
                 implementation("torchnative==0.1.0b13")
                 implementation("transformers==5.23.0")  // the version in uv.lock
                 implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
-                implementation("requests")  // the tool modules import it (api/src/main/utils)
+                implementation("requests")  // the tool modules import it (api/src/main/harness/tools)
             }
             // The engine itself: api/src/main as the package `gemstone_engine` (syncGemstoneEngine below).
             libDirs("build/generated/gemstoneEngine")
