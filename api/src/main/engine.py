@@ -24,6 +24,7 @@ import random
 import threading
 import time
 
+from .batch_attention import attend_to_own_keys, forget
 from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, PrefixCaches, new_cache, parts
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
@@ -1214,6 +1215,8 @@ class _Batcher:
             )
             self.manager.logit_processor = _sampling_processors()
             self.manager.warmup()  # creates the batch processor and allocates the paged KV cache now
+            if attn_implementation == "sdpa_paged":
+                attend_to_own_keys(self._paged_cache(), model.config)
         except _BatchingUnavailable:
             raise
         except Exception as e:
@@ -1225,6 +1228,9 @@ class _Batcher:
         self._queues_lock = threading.Lock()
         self._dispatcher: Optional[threading.Thread] = None
         self.moving: Optional[_Turn] = None  # a request moves in, and the next one that comes sorts itself in
+
+    def _paged_cache(self):
+        return getattr(getattr(self.manager, "batch_processor", None), "cache", None)
 
     def fits(self, total_tokens: int) -> bool:
         """ Whether one request of this many tokens fits in the paged KV cache by itself. """
@@ -1261,6 +1267,7 @@ class _Batcher:
                 self._dispatcher.join()
                 self._dispatcher = None
         finally:
+            forget(self._paged_cache())
             self._set_attention(self._original)
 
     def _dispatch(self, manager):

@@ -293,3 +293,38 @@ Not changed, and why:
 - The request threads' `queue.get(timeout=0.05)` and the dispatcher's `get_result(timeout=0.1)`
   wake on each token; the timeouts only bound cancel detection and the loop's stop. No per-step
   cost was found there.
+
+#### 7.2.2 One, two and three requests with long prompts (#365)
+
+Qwen3-0.6B `q8_0`, Mac mini M1, 4 threads, wheel of torchnative 0.1.0b13 (cp313), transformers 5.23.0, prompts of about
+1,520 tokens, 24 new ones, all requests at once, three rounds on a Mac with other programs open. Medians; "before" is transformers'
+own attention, "after" is `api/src/main/batch_attention.py`. A step gives one token to each request.
+
+| requests | step before | of it copying the pages together | step after | prompts before | prompts after | whole before | whole after |
+|---|---|---|---|---|---|---|---|
+| 1 | 90 ms | 39 ms | 45 ms | 342 tok/s | 316 tok/s | 6.9 s | 6.2 s |
+| 2 | 146 ms | 74 ms | 59 ms | 278 tok/s | 308 tok/s | 14.4 s | 11.5 s |
+| 3 | 219 ms | 111 ms | 68 ms | 227 tok/s | 302 tok/s | 24.5 s | 17.0 s |
+
+Alone, not in the batch, a step takes 58 ms uncompiled and 48 ms compiled, and the prompt is read at 430 tok/s compiled.
+
+- **The copy was the largest part of a step.** transformers keeps the cache in pages of 64 tokens, those of all layers in turn,
+  and copied the whole cache of each request together for each layer in each step.
+- **The attention read everybody's keys.** In the prompts of three requests it took 8.7 s, now 2.4 s.
+- **Not compiled costs little now**: the step of one request in the batch is as fast as the compiled one.
+- **The prompt of one request is read 8 % slower than before.** Probably because its memory is copied when it grows; not looked into.
+- **Passes of 256 tokens** cost less than thought: alone, 256 against 512 against whole gave 385, 393 and 437 tok/s.
+
+Memory of the process with the same prompts, 32 new tokens, two rounds, two runs each. At the start it is 2,660 MiB, of which
+about 600 are left over from loading the model: they are given back while the new way runs, but not in the old one.
+
+| requests | highest before | highest after | at rest before | at rest after |
+|---|---|---|---|---|
+| 1 | 3,040 MiB | 3,090 to 3,110 MiB | 2,510 and 3,040 MiB | 2,030 to 2,050 MiB |
+| 3 | 3,760 MiB | 3,090 to 3,100 MiB | 3,760 MiB | 2,080 MiB |
+
+- **Keys and values need as much as before while requests run**, about 370 MiB for each. The quarter a request holds beyond its
+  tokens (465 MiB for one, 1,395 for three) is reserved but not written, so it hardly shows here.
+- **Afterwards they are freed.** transformers' pages stay in memory once they were written.
+- **The limit is transformers' count of pages, as before**: 8,192 tokens in all requests together, about 1.8 GB for this model.
+  When they run out it starts one request anew.
