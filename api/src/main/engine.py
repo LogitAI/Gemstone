@@ -709,7 +709,9 @@ def _only_uncached_input(model):
     time and changes the reply. The last position says how long the whole sequence is, so what the cache
     does not hold is new. A forward that is right already is left alone.
     """
-    def trim(_, args, kwargs):
+    def trim(_, args, kwargs=None):
+        if kwargs is None:  # another thread's call, while torch has the hook but not yet that it takes `kwargs`
+            return None
         ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
         cache = kwargs.get(cache_argument())
         if ids is None or cache is None or positions is None:
