@@ -475,7 +475,7 @@ speed counts most. When a second one comes that the batch can serve, both go on 
   step; its pages are only counted now, not written. Not so with `eager_paged` and in the layers with a sliding window.
   Where transformers' cache is not as expected (checked when the model is loaded) or layers share their keys, its own
   attention stays, with a line in the log. When the pages run out, transformers starts a request anew, as before. Three
-  requests of about 1,520 tokens: a step takes 70 ms instead of 223, two 61 instead of 149, one 45 instead of 87
+  requests of about 1,520 tokens: a step takes 68 ms instead of 219, two 59 instead of 146, one 45 instead of 90
   ([`serving/engine.md`](serving/engine.md) §7.2.2).
 - A request that joins a running batch stays in it, also when it is the last one.
 - `Engine.alone_first = False` sends every request the batch can serve to the batch (benchmarks, tests).
