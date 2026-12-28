@@ -958,7 +958,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
   `Gemma4AssistantForCausalLM`, drafted with by transformers' own loop. Such a drafter has no keys and values
   itself: it reads those of the target's last full and last sliding-window layer, and starts from the target's
   last hidden state, so it reads no prompt. `num_assistant_tokens` defaults to 2 on a CPU, where a
-  drafted token costs about a quarter of a pass, right or wrong (E4B on an M1, torchnative#623), and elsewhere to the checkpoint's
+  drafted token costs about a quarter of a pass, right or wrong (E4B on an M1, torchnative#623), to 1 on a phone
+  (below), and elsewhere to the checkpoint's
   `generation_config.json` (6 for E2B and E4B). It is refused with a `ValueError` for a target that is not a Gemma
   4 model or has another hidden size. `api/src/main/models/gemma4_assistant.py` holds what transformers lacks:
   - 5.23.0 cannot build these drafters ("The set of layer types producing a cache is different ..."), and gives them
@@ -968,6 +969,12 @@ alone (stage A); drafting inside the batch is decided after measuring.
     all the same. The engine gives it the accepted tokens only, in the request's own thread: the compile in the background (S1.11)
     drafts with the same drafter and is not disturbed. What this gains in accepted tokens is not measured.
   Tested with transformers 5.22.0, 5.23.0, 5.24.1 and 5.27.1; the drafting loop of 5.19.0 fails with this drafter.
+- **On phones** only E4B drafts, with its own drafter and one token at a time (`AssistantEntry.phones`; team leader and
+  the on-device session, 2026-12-28). Measured on a Galaxy Z Flip4 in the third of three answers of 300 tokens, when it
+  is hot: code 7.7 tokens a second against 5.8 without a drafter, prose 6.6 against 5.7. In another run two drafts gave
+  6.1 and 4.8 where one gave 7.7 and 6.7. Another pair needs its own measurement. Under `auto` a reply that is slower goes on without it.
+- A drafter that is missing or refused leaves the model without one when the engine's `speculation` is `on` or `auto`,
+  with a line in the log. With `off` it raises: then somebody named it for `draft=True`.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
 - `engine(messages, draft=True)` drafts for that request, on the exclusive path (S1.11). Without
@@ -1005,7 +1012,7 @@ alone (stage A); drafting inside the batch is decided after measuring.
   `google/gemma-4-E4B-it` it is the drafter made for each, also for their phone checkpoints
   (`...-qat-mobile-transformers`), which have none of their own; how many tokens those accept is not measured. The drafters are not listed as models to chat with.
 - **Download and memory.** A drafter is used only when it is in the local store. Nothing downloads it but a
-  pull by its own name: loading a target without one logs its name and size. `GET /api/models` lists a target's
+  pull by its own name, and on a phone the download of its target in the app (S3.1): loading a target without one logs its name and size. `GET /api/models` lists a target's
   `assistants` with `hf_id`, `kind`, `download_size` (bytes of all files a pull fetches) and `downloaded`, and its
   `speculation`, the mode of the engine. When a drafter is pulled or deleted while the mode is not `off`, a resident
   target of it is unloaded after its replies, and loads with or without it for the next request. A drafter that will be loaded counts
@@ -1254,7 +1261,7 @@ said to be. Progress and cancelling work as for the helper model. Above, the mod
 app proposes (`registry.OFFERS`; `GET /api/offers`, `inapp.offers()`), today Gemma 4 E4B in Google's checkpoint for mobile
 devices: a button with the size of the download and the memory it needs, which only fills in and checks the name. Where the
 device that would run it has less memory there is a text instead. It is never the default, no first use downloads it, and it goes
-from the list when it is there. On phones its drafter is neither offered nor used (leader, 2026-12-27). Below, each downloaded model has a button to
+from the list when it is there. On phones too its drafter is offered below it, as the helper model (S1.18). Below, each downloaded model has a button to
 remove it, which asks first; a derived model is not listed there. An update of a downloaded model is not offered: remove
 it and download it again. Code: `ModelManagement.kt`, `DownloadPlan` in `ModelCatalog.kt`. Test: `ModelManagementTest`.
 
@@ -1460,7 +1467,10 @@ The engine is the torchnative-based system of S1.11. In the release scope (owner
   events of `POST /api/pull`; `InAppEngine.pull(modelId, onProgress): Result<Unit>` calls it, and
   `AIModelViewModel.downloadModel` on the in-app transport calls the engine instead of the server, notifies success
   or failure (S2.10) and reloads the device's model list, as the server path does. `inapp.pull_plan(model_id)` gives the answer of `GET /api/pull`. These are the in-app
-  calls that use the network; `models()` and `chat()` still never download. `inapp.delete(model_id)` removes a model. Tests: `api/tests/test_inapp.py`
+  calls that use the network; `models()` and `chat()` still never download. `inapp.delete(model_id)` removes a model.
+  On a phone, unless `speculation` is `off`, a model that drafts there (S1.18: E4B) is downloaded with its drafter, whose size
+  `pull_plan` includes and whose files have its name before theirs in the events. If only the drafter fails, the model is
+  there and answers without it. Deleting the model deletes the drafter too, unless another model on the device has it. Tests: `api/tests/test_inapp.py`
   (a fake store, no network), `app/src/desktopTest/kotlin/gemstone/framework/network/InAppPullTest.kt`.
 - **Not yet:** an `InAppEngine` that runs `api/src/main/engine.py` through Python Multiplatform, the
   Python packages in the app, and model storage on the device. Means (owner, 2026-11-22: "배포된

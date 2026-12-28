@@ -18,16 +18,19 @@ classes and leases as the server, and they never touch the network:
 - `configure(...)` sets the app's own model directory, residency limits, thread count, device and
   weight format; until it is called, the server's registry and environment apply.
 """
+import logging
 import os
 import threading
 from typing import Dict, Iterator, List, Optional, Union
 
 from . import registry as registry_module
 from .harness import ChatHistory, Harness, time_prefix
-from .registry import CATALOGUE, DEFAULT_KEEP_ALIVE, AliasStore, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
+from .registry import CATALOGUE, DEFAULT_KEEP_ALIVE, AliasStore, AssistantEntry, HFStore, Registry, assistant_options, graphs_dir, model_class_for, parse_bytes
 
 
 EOS = "<EOS>"
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _configured: Optional[Registry] = None
@@ -168,21 +171,31 @@ def release_memory(registry=None) -> bool:
 
 
 def offers(registry=None) -> List[dict]:
-    """ The models the app proposes for a download, as `GET /api/offers` gives them (SPEC S2.5). """
-    return _registry(registry).offers()
+    """ The models the app proposes for a download, as `GET /api/offers` gives them (SPEC S2.5), drafters included. """
+    reg = _registry(registry)
+    found = reg.offers()
+    for offer in found:
+        drafter = _drafter_of(reg, offer["hf_id"])
+        offer["download_size"] += drafter.download_size if drafter is not None else 0
+    return found
+
+
+def _drafter_of(reg: Registry, hf_id: str) -> Optional[AssistantEntry]:
+    """ The drafter that belongs to a download of `hf_id`: on a phone, where one was measured to help (SPEC S1.18). """
+    if reg.speculation == "off" or not registry_module.on_phone():
+        return None
+    return next(iter(registry_module.assistants_of(hf_id)), None)
 
 
 def pull(model_id: str, registry=None) -> str:
     """
     Download `model_id` (a Hugging Face id or a catalogue name) into the registry's store, the
     configured `models_dir` (SPEC S3.1). Returns the Hugging Face id. An unknown repository raises
-    `LookupError`; weights Gemstone cannot load raise `UnsupportedModel`.
+    `LookupError`; weights Gemstone cannot load raise `UnsupportedModel`. On a phone the model's drafter comes with it.
     """
-    reg = _registry(registry)
-    hf_id = reg.resolve(model_id)
-    reg.store.download(hf_id)
-    reg.unload_targets_of(hf_id)
-    return hf_id
+    for _ in pull_steps(model_id, registry):
+        pass
+    return _registry(registry).resolve(model_id)
 
 
 def pull_plan(model_id: str, registry=None) -> dict:
@@ -191,23 +204,46 @@ def pull_plan(model_id: str, registry=None) -> dict:
     not here yet) and `free_space` in bytes, and `downloaded`. Uses the network.
     """
     reg = _registry(registry)
-    return reg.store.pull_plan(reg.resolve(model_id))
+    hf_id = reg.resolve(model_id)
+    plan, drafter = reg.store.pull_plan(hf_id), _drafter_of(reg, hf_id)
+    if drafter is not None and not plan["downloaded"]:
+        there = reg.store.get(drafter.hf_id) is not None
+        plan.update(size=plan["size"] + drafter.download_size,
+                    download_size=plan["download_size"] + (0 if there else drafter.download_size))
+    return plan
 
 
 def pull_steps(model_id: str, registry=None) -> Iterator[dict]:
-    """ `pull`, yielding the progress events of `POST /api/pull`. Closing the iterator stops the download. """
+    """
+    `pull`, yielding the progress events of `POST /api/pull`. Closing the iterator stops the download. The files of a
+    drafter that comes with the model have its name before theirs. The model does not need it: without it, it is pulled.
+    """
     reg = _registry(registry)
     hf_id = reg.resolve(model_id)
     yield from reg.store.download_iter(hf_id)
+    drafter = _drafter_of(reg, hf_id)
+    if drafter is not None and reg.store.get(drafter.hf_id) is None:
+        try:
+            for event in reg.store.download_iter(drafter.hf_id):
+                yield {**event, "digest": f"{drafter.hf_id}/{event['digest']}"}
+        except Exception as e:
+            logger.warning("%s was downloaded without its drafter %s: %s", hf_id, drafter.hf_id, e)
     reg.unload_targets_of(hf_id)
 
 
 def delete(model_id: str, registry=None) -> None:
-    """ Remove `model_id` from the device, unloading it first. `LookupError` if it is not there. """
+    """
+    Remove `model_id` from the device, unloading it first, and the drafter that came with it if no other model here
+    has it. `LookupError` if it is not there.
+    """
     reg = _registry(registry)
     hf_id = reg.resolve(model_id)
     if not reg.delete(hf_id):
         raise LookupError(f"model '{model_id}' is not on this device")
+    drafter = _drafter_of(reg, hf_id)
+    if drafter is not None and not any(drafter in assistants and reg.store.get(target) is not None
+                                       for target, assistants in registry_module.ASSISTANTS.items()):
+        reg.delete(drafter.hf_id)
 
 
 def _session_for(hf_id: str, history: List[dict], message: str):
