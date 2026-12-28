@@ -283,6 +283,11 @@ def test_the_drafters_table_stays_in_its_file_where_the_torch_can_do_that(tiny, 
 def test_a_reply_that_drafting_slows_down_goes_on_without_it(tiny, monkeypatch, kind, session):
     request, ask = REQUESTS[kind], [{"role": "user", "content": PROMPTS[0]}]
     kvs = [SessionKVCache() if session else None for _ in range(2)]
+    if tiny._compiled is not None:  # its compile runs the drafter as well, and its graphs answer past the hook
+        background = getattr(tiny._compiled, "torchnative_compile", {}).get("background")
+        if background is not None:
+            background.wait(120)
+        monkeypatch.setattr(tiny, "_compiled", None)
     drafts = []
     hook = tiny._assistant_model.register_forward_hook(lambda *_: drafts.append(1))
     monkeypatch.setattr(tiny, "speculation", "auto")
