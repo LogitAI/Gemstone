@@ -965,7 +965,8 @@ alone (stage A); drafting inside the batch is decided after measuring.
     nothing from a target without shared layers. Repaired when a model is loaded; 5.24.0 repaired it upstream.
   - In every release up to 5.27.1, after a block is rejected in part the drafter reads the keys and values of
     one rejected token, and of all rejected ones once the sliding window (512 tokens) is full. The reply is right
-    all the same. The engine gives it the accepted tokens only. What this gains in accepted tokens is not measured.
+    all the same. The engine gives it the accepted tokens only, in the request's own thread: the compile in the background (S1.11)
+    drafts with the same drafter and is not disturbed. What this gains in accepted tokens is not measured.
   Tested with transformers 5.22.0, 5.23.0, 5.24.1 and 5.27.1; the drafting loop of 5.19.0 fails with this drafter.
 - A drafter is refused with a `ValueError` when its tokenizer maps any token to a different id than the
   target's, or when it can propose an id the target has no embedding for.
