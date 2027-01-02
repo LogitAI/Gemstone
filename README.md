@@ -94,6 +94,10 @@ OpenAI SDKs, `ANTHROPIC_AUTH_TOKEN=<key>` for Claude Code, or an `Authorization:
 a header, use it on a loopback server without a key). `think: false` (Ollama) and `reasoning_effort: "none"`
 (OpenAI) switch Qwen3's reasoning off.
 
+Claude Code needs a larger model than `qwen3`: `--model google/gemma-4-E4B-it-qat-mobile-transformers` repaired a small
+file with two bugs by itself, slowly (9 minutes on a Mac mini M1). Its first answer waits until the long prompt is read.
+`claude --tools "Bash,Read,Edit,Write"` leaves the other tools out, and with them almost half of the prompt.
+
 **3. Run a native client**
 
 ```bash
