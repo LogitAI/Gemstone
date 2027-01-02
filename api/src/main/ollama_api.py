@@ -15,6 +15,7 @@ returned as `message.tool_calls` and never executed. Model names resolve through
 from typing import Iterator, List, Optional
 import itertools
 import json
+import logging
 import threading
 import time
 
@@ -30,6 +31,8 @@ from .leases import LeasedStreamingResponse, acquire, once
 from .tool_calls import read_call
 from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, PromptTooLong, UnsupportedModel, alias_key, format_parameters,
                        in_catalogue, is_builtin_name, now_iso, parse_keep_alive)
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter()
@@ -428,6 +431,7 @@ async def _run(request: Request, body: dict, messages: list, tools, render, fini
         except (ModelBusy, PromptTooLong):
             raise  # 503: the model stayed busy past the queue timeout; 400: too long (the generator released the lease)
         except Exception as e:
+            logger.error("Generation failed", exc_info=e)
             return _error(500, str(e))
         return JSONResponse(render(name, collected, stream=False))
 
@@ -451,6 +455,7 @@ async def _run(request: Request, body: dict, messages: list, tools, render, fini
                 if line is not None:
                     yield line
         except Exception as e:
+            logger.error("Generation failed", exc_info=e)
             yield {"error": str(e)}
         finally:
             events.close()

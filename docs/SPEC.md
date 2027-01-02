@@ -1100,6 +1100,8 @@ and the built-in harness is not involved.
 - **Gemma 4's marks** (`api/src/main/reply_marks.py`). It marks thoughts and calls with special tokens, which decoding
   drops. The engine gives them out as `<think>` and `<tool_call>`, so that the app and every API read one form. After a
   tool's result its prompt opens the thought itself; the reply then starts with `<think>`.
+- **A reply that fails** (error 500, or an error in the stream) leaves its cause in the server's log on every route, with the
+  place in the code and without the prompt.
 - **Prefix reuse with Claude Code.** Its first system block can carry a line `x-anthropic-billing-header`. If that line
   differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
   remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.

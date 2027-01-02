@@ -11,6 +11,7 @@ Reasoning between `<think>` and `</think>` is removed from `content` and returne
 """
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 import json
+import logging
 import threading
 import time
 import uuid
@@ -26,6 +27,8 @@ from . import security
 from .leases import LeasedStreamingResponse, acquire, once
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
 from .tool_calls import read_call
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter(prefix="/v1")
@@ -379,6 +382,7 @@ def _engine_error(e: Exception) -> APIError:
         return APIError(503, str(e), type="server_error", code="server_busy")
     if isinstance(e, PromptTooLong):
         return APIError(400, str(e), code="context_length_exceeded", param="messages")
+    logger.error("Generation failed", exc_info=e)
     return APIError(500, f"Generation failed: {e}", type="server_error")
 
 

@@ -4,6 +4,7 @@ same marks stands in for the real one.
 
 What this cannot see: whether the model calls the tools well.
 """
+import logging
 import threading
 
 import pytest
@@ -115,3 +116,22 @@ def test_the_routes_hand_a_call_of_gemma_4_on(client, fake):  # noqa: F811
         model="qwen3", max_tokens=100, messages=talk, tools=[dict(name="Bash", input_schema=dict(type="object"))])).json()["content"]
     assert [block["type"] for block in content] == ["thinking", "text", "tool_use"]
     assert (content[2]["name"], content[2]["input"]) == ("Bash", dict(command="echo hi", timeout=5))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages", "/api/chat"])
+def test_a_failed_reply_leaves_its_cause_in_the_log(client, fake, path, stream, monkeypatch):  # noqa: F811
+    """ The client gets one sentence; without the log nobody could say where an error 500 came from (SPEC S1.10). """
+    def fails(self, *args, **kwargs):
+        raise KeyError("lost")
+        yield
+
+    monkeypatch.setattr(type(fake), "__call__", fails)
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    monkeypatch.setattr(logging.getLogger("gemstone.api"), "handlers", [handler])
+    response = client.post(path, json=dict(model="qwen3", max_tokens=10, stream=stream, messages=[dict(role="user", content="Hi")]))
+    assert "lost" in response.text
+    [record] = records
+    assert record.exc_info[0] is KeyError
