@@ -4,18 +4,22 @@ tools and the whole history again with every request, so most of a prompt is one
 
 Which harness sent it does not matter: only tokens are compared. An answer must not depend on earlier requests, and
 the last bits of a key or value depend on how many tokens were read together. So the exclusive path reads every long
-prompt it may keep in parts of `PART` tokens, whether or not an earlier one is there, and a kept cache is cut back to the end of such a
+prompt it may keep in parts of `PART` tokens, whether or not an earlier one is there, and goes on from the end of such a
 part. What follows is then computed exactly as without it. The tokens of an answer were read one by one, so they are
 never reused.
+
+What was read is a tree whose nodes are parts: prompts that begin the same share its nodes up to where they differ. The
+keys and values of a node lie in one of two places. A conversation that only goes on keeps its whole cache, and its
+nodes are pieces of that, so nothing is copied for it. Where another prompt branches off, the pieces that leave the
+cache get memory of their own.
 """
-from dataclasses import dataclass
-from typing import Any, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
 import threading
 
-from .kv_cache import cache_length, cache_memory_bytes, can_rewind, rewind, shorten
+from .kv_cache import append_parts, cache_length, cache_memory_bytes, can_rewind, has_room, part_bytes, part_of, rewind, shorten
 
 PART = 512  # tokens read together. Smaller: less is read again after a change. Larger: a little faster to read.
-MOST = 4  # caches of one engine: a harness asks small questions beside its long conversation
 PHONE_FLOOR = 1_000_000_000  # a phone with less memory available than this keeps no prompt (agent proposal)
 
 SPARE = 1_000_000_000  # left free beside a cache that is made larger only to be kept (agent proposal)
@@ -26,79 +30,200 @@ def parts(start: int, length: int) -> range:
     return range(start + PART, length, PART)
 
 
-@dataclass
-class _Kept:
-    owner: str
-    compiled: bool  # a compiled model may keep its cache in another precision
-    token_ids: List[int]  # whole parts only
+@dataclass(eq=False)
+class _Whole:
+    """ A cache as the model uses it. Its nodes are the pieces of it that the tree has. """
     cache: Any
-    memory_bytes: int
+    nodes: List["_Node"] = field(default_factory=list)
+    lent: bool = False  # a request goes on in it
+    memory_bytes: int = 0
+
+
+@dataclass(eq=False)
+class _Node:
+    """ The `depth`-th part of a prompt. The root of a client has depth -1 and no keys or values. """
+    depth: int = -1
+    token_ids: tuple = ()
+    parent: Optional["_Node"] = None
+    children: Dict[tuple, "_Node"] = field(default_factory=dict)
+    whole: Optional[_Whole] = None  # where its keys and values are, or they are its own:
+    own: Any = None  # one (keys, values) for each layer, None for a layer that has none
+    memory_bytes: int = 0
+    used: int = 0
+
+    @property
+    def part(self):
+        return self.own if self.whole is None else part_of(self.whole.cache, self.depth * PART, (self.depth + 1) * PART)
+
+    def leave(self) -> None:
+        """ Its keys and values get memory of their own. """
+        self.own = [None if of is None else tuple(tensor.clone() for tensor in of) for of in self.part]
+        self.whole = None
 
 
 class PrefixCaches:
     """
-    The caches one engine keeps, the oldest first. `owner` stands for the client's API key: a cache serves only
-    requests with the same one, or a client could find out by the time an answer takes what another one sent.
+    What one engine keeps. `owner` stands for the client's API key: a tree serves only requests with the same one,
+    or a client could find out by the time an answer takes what another one sent. `budget` is the memory of all
+    trees together; the ends of the branches that were not used for the longest time make room.
     """
 
-    def __init__(self, budget: int, most: int = MOST):
-        self.budget, self.most = budget, most
-        self._lock = threading.Lock()
-        self._kept: List[_Kept] = []
+    def __init__(self, budget: int):
+        self.budget = budget
+        self._lock = threading.RLock()
+        self._clock = 0
+        self._roots: Dict[tuple, _Node] = {}
+        self._wholes: List[_Whole] = []
 
     @property
     def on(self) -> bool:
-        return self.budget > 0 and self.most > 0
+        return self.budget > 0
 
-    def take(self, owner: str, token_ids: List[int], compiled: bool) -> tuple:
+    def take(self, owner: str, token_ids: List[int], compiled: bool, new: Callable[[int], Any]) -> tuple:
         """
-        The cache that covers most of `token_ids`, cut back to whole parts, and how many tokens it holds; or
-        (None, 0). It leaves the pool, and `keep` brings it back. The cache itself says whether it can be cut
-        (`can_rewind`): one that can only be continued from its end is not reused.
+        A cache with the longest beginning of `token_ids` that was kept, in whole parts, and how many tokens it
+        holds; or (None, 0). The tree keeps what it has, and another request may take the same meanwhile. `keep` or
+        `drop` has to follow. `new` makes an empty cache with room for so many tokens.
         """
         with self._lock:
-            best, most = None, 0
-            for one in self._kept:
-                if one.owner != owner or one.compiled != compiled:
-                    continue
-                length = 0
-                for end in range(PART, min(len(one.token_ids), len(token_ids) - 1) + 1, PART):
-                    if one.token_ids[end - PART:end] != token_ids[end - PART:end]:
-                        break
-                    length = end
-                if length > most and can_rewind(one.cache, length):
-                    best, most = one, length
-            if best is None:
+            path = self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)
+            if not path:
                 return None, 0
-            self._kept.remove(best)
-        if cache_length(best.cache) > most:
-            rewind(best.cache, most)
-        return best.cache, most
+            length = len(path) * PART
+            whole = path[0].whole
+            if whole is not None and not whole.lent and has_room(whole.cache, length):
+                stay = 0
+                while stay < len(path) and path[stay].whole is whole:
+                    stay += 1
+                for node in whole.nodes:
+                    if node not in path[:stay]:  # the tokens to come will be written there
+                        node.leave()
+                whole.nodes = path[:stay]
+                if cache_length(whole.cache) > stay * PART:
+                    rewind(whole.cache, stay * PART)
+            else:
+                whole, stay = _Whole(new(length)), 0
+                self._wholes.append(whole)
+            whole.lent = True
+            if stay < len(path):
+                try:
+                    append_parts(whole.cache, [node.part for node in path[stay:]])
+                except BaseException:  # no memory, for one
+                    self.drop(whole.cache)
+                    raise
+            self._settle(whole, path)
+            whole.memory_bytes = cache_memory_bytes(whole.cache)
+            return whole.cache, length
 
-    def keep(self, owner: str, token_ids: List[int], compiled: bool, cache) -> None:
-        """ `token_ids`: those `cache` begins with that were read in whole parts. The oldest caches make room. """
-        size, held = cache_memory_bytes(cache), cache_length(cache)
-        if not token_ids or held < len(token_ids) or not self.on or not size or _phone_is_short():
+    def keep(self, owner: str, token_ids: List[int], compiled: bool, cache, taken=None) -> None:
+        """
+        `token_ids`: those `cache` begins with that were read in whole parts. `taken`: what `take` gave for it, if it
+        gave something; the model may have gone on in a larger copy.
+        """
+        size, length = cache_memory_bytes(cache), len(token_ids) // PART * PART
+        if not length or not size or not self.on or cache_length(cache) < length or not can_rewind(cache, length, all_of_it=True) \
+                or _phone_is_short():
+            self.drop(taken)
             return
-        if size > self.budget:  # its beginning, where the instructions and the tools are
-            length = min(len(token_ids), held * self.budget // size) // PART * PART
-            if not length or not can_rewind(cache, length):
-                return
-            shorten(cache, length)
-            token_ids, size = token_ids[:length], cache_memory_bytes(cache)
         with self._lock:
-            self._kept.append(_Kept(owner, compiled, list(token_ids), cache, size))
-            while len(self._kept) > self.most or len(self._kept) > 1 and sum(one.memory_bytes for one in self._kept) > self.budget:
-                self._kept.pop(0)
+            whole = next((one for one in self._wholes if one.cache is taken), None) if taken is not None else None
+            if whole is None:
+                whole = _Whole(cache)
+                self._wholes.append(whole)
+            whole.cache, whole.lent, whole.memory_bytes = cache, False, size
+            node = self._roots.setdefault((owner, compiled), _Node())
+            path = self._path(node, token_ids, length)
+            node = path[-1] if path else node
+            for start in range(len(path) * PART, length, PART):
+                ids = tuple(token_ids[start:start + PART])
+                node.children[ids] = node = _Node(node.depth + 1, ids, node, memory_bytes=part_bytes(cache, PART))
+                path.append(node)
+            self._settle(whole, path)
+            self._make_room()
+
+    def drop(self, cache) -> None:
+        """ Forget what lies in a cache that `take` gave, after a failure. """
+        with self._lock:
+            whole = next((one for one in self._wholes if one.cache is cache), None) if cache is not None else None
+            if whole is not None:
+                for node in whole.nodes[:1]:
+                    self._remove(node)
+                self._wholes = [one for one in self._wholes if one is not whole]
 
     def clear(self) -> None:
         with self._lock:
-            self._kept.clear()
+            self._roots.clear()
+            self._wholes.clear()
 
     @property
     def memory_bytes(self) -> int:
         with self._lock:
-            return sum(one.memory_bytes for one in self._kept)
+            return self._memory()
+
+    def _path(self, node: Optional[_Node], token_ids: List[int], length: int) -> List[_Node]:
+        path = []
+        for start in range(0, length - PART + 1, PART):
+            node = node.children.get(tuple(token_ids[start:start + PART])) if node is not None else None
+            if node is None:
+                break
+            path.append(node)
+        return path
+
+    def _settle(self, whole: _Whole, path: List[_Node]) -> None:
+        """ The nodes of `path` are pieces of `whole` from now on. A cache that loses its beginning by that is given up. """
+        self._clock += 1
+        for node in path:
+            node.used = self._clock
+            if node.whole is not whole:
+                before, node.whole, node.own = node.whole, whole, None
+                if before is not None:
+                    before.nodes.remove(node)
+        whole.nodes = list(path)
+        for other in self._wholes[:]:
+            if other is not whole and not other.lent and (not other.nodes or other.nodes[0].depth):
+                for node in other.nodes:
+                    node.leave()
+                self._wholes.remove(other)
+
+    def _nodes(self) -> List[_Node]:
+        found, todo = [], list(self._roots.values())
+        while todo:
+            node = todo.pop()
+            todo += node.children.values()
+            found.append(node)
+        return [node for node in found if node.parent is not None]
+
+    def _memory(self) -> int:
+        return sum(one.memory_bytes for one in self._wholes) + sum(node.memory_bytes for node in self._nodes() if node.own is not None)
+
+    def _make_room(self) -> None:
+        cut = []
+        while self._memory() > self.budget:
+            ends = [node for node in self._nodes() if not node.children and not (node.whole is not None and node.whole.lent)]
+            if not ends:
+                break
+            node = min(ends, key=lambda one: one.used)
+            whole = node.whole
+            self._remove(node)
+            if whole is not None and whole.nodes:
+                whole.memory_bytes = min(whole.memory_bytes, (whole.nodes[-1].depth + 1) * node.memory_bytes)
+                cut.append(whole)
+        for whole in self._wholes:
+            if whole in cut:
+                shorten(whole.cache, (whole.nodes[-1].depth + 1) * PART)
+        self._roots = {key: root for key, root in self._roots.items() if root.children}
+
+    def _remove(self, node: _Node) -> None:
+        """ `node` and what follows it. """
+        del node.parent.children[node.token_ids]
+        todo = [node]
+        while todo:
+            node = todo.pop()
+            todo += node.children.values()
+            if node.whole is not None:
+                node.whole.nodes.remove(node)
+                if not node.whole.nodes and not node.whole.lent:
+                    self._wholes.remove(node.whole)
 
 
 def _phone_is_short() -> bool:

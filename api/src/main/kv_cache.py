@@ -72,9 +72,7 @@ def _copy_into(cache, start, length: int, dtype=None):
         # missing before them.
         to.lazy_initialization(keys, values)
         for whole, last in ((to.keys, keys), (to.values, values)):
-            if whole.dtype != last.dtype:  # a layer in float16: its largest number, not an infinity
-                last = last.clamp(torch.finfo(whole.dtype).min, torch.finfo(whole.dtype).max).to(whole.dtype)
-            whole.index_copy_(2, torch.arange(length - held, length, device=whole.device), last)
+            whole.index_copy_(2, torch.arange(length - held, length, device=whole.device), _in_type(last, whole.dtype))
         to.cumulative_length.fill_(length)
         if held < length:
             to.lost, to.window = length - held, of.sliding_window
@@ -89,15 +87,72 @@ def static_cache(model, room: int, start=None):
             return start
         if _holding(start)[0].max_cache_len >= room:
             return start
-    cache, length = _new_static(model, room), cache_length(start)
-    if not length:
-        return cache
+    length = cache_length(start)
+    cache = empty_static(model, room, length)
+    return _copy_into(cache, start, length) if length else cache
+
+
+def empty_static(model, room: int, length: int):
+    """ An empty preallocated cache for `room` tokens that takes `length` of them without having to grow. """
+    cache = _new_static(model, room)
     space = _holding(cache)[0].max_cache_len
     while space < length:
         space *= 2
     for layer in _holding(cache):
         layer.max_cache_len = space  # nothing is allocated yet
-    return _copy_into(cache, start, length)
+    return cache
+
+
+def has_room(cache, length: int) -> bool:
+    """ Whether `length` tokens fit without more memory being allocated by hand. """
+    return not _static_layers(cache) or _holding(cache)[0].max_cache_len >= length
+
+
+def part_of(cache, start: int, end: int) -> list:
+    """ The keys and values of these tokens for each layer, None for a layer that has none. They are views. """
+    return [None if getattr(layer, "keys", None) is None else (layer.keys[:, :, start:end], layer.values[:, :, start:end])
+            for layer in cache.layers]
+
+
+def part_bytes(cache, length: int) -> int:
+    """ Bytes of the keys and values of `length` tokens. """
+    return sum(tensor.numel() * tensor.element_size() for of in part_of(cache, 0, length) if of is not None for tensor in of)
+
+
+def append_parts(cache, parts: list) -> None:
+    """ Put `parts` (each as `part_of` gives it) behind what `cache` holds. It has room for them. """
+    import torch
+
+    start, static = cache_length(cache), _static_layers(cache)
+    for index, first in enumerate(parts[0]):
+        if first is None:
+            continue
+        keys, values = ([part[index][which] for part in parts] for which in (0, 1))
+        if not static:
+            cache.update(torch.cat(keys, dim=2), torch.cat(values, dim=2), index)
+            continue
+        layer = cache.layers[index]
+        if not layer.is_initialized:
+            # In float16 if one of them is, as torchnative turns such a cache over once its graphs are there.
+            like = next((i for i, one in enumerate(keys) if one.dtype == torch.float16), 0)
+            if type(layer) is _half_layer():
+                layer.wide = keys[like].dtype != torch.float16
+            layer.lazy_initialization(keys[like], values[like])
+        for whole, pieces in ((layer.keys, keys), (layer.values, values)):
+            at = start
+            for piece in pieces:
+                whole.index_copy_(2, torch.arange(at, at + piece.shape[2], device=whole.device), _in_type(piece, whole.dtype))
+                at += piece.shape[2]
+        layer.cumulative_length.fill_(at)
+
+
+def _in_type(tensor, dtype):
+    import torch
+
+    if tensor.dtype == dtype:
+        return tensor
+    limit = torch.finfo(dtype)  # a layer in float16: its largest number, not an infinity
+    return tensor.clamp(limit.min, limit.max).to(dtype) if limit.bits < torch.finfo(tensor.dtype).bits else tensor.to(dtype)
 
 
 def reads_first_token_alone(model, cache) -> bool:
@@ -154,14 +209,17 @@ def shorten(cache, length: int) -> None:
             del old, new
 
 
-def can_rewind(cache, length: int) -> bool:
+def can_rewind(cache, length: int, all_of_it: bool = False) -> bool:
     """
     Whether `rewind` to `length` leaves every layer what it needs. A sliding-window layer drops the tokens
-    that left its window, so once it is full nothing behind them can be brought back.
+    that left its window, so once it is full nothing behind them can be brought back. `all_of_it`: whether
+    it can be cut anywhere before `length` too, because every layer still has every token.
     """
     removed = cache_length(cache) - length
     for layer in getattr(cache, "layers", ()):
         lost = getattr(layer, "lost", 0)  # by a sliding window, before the cache was preallocated
+        if all_of_it and (lost or getattr(layer, "keys", None) is not None and layer.keys.shape[-2] < layer.get_seq_length()):
+            return False
         if lost and removed > 0 and lost > max(0, length - layer.window + 1):
             return False
         window = getattr(layer, "sliding_window", None)
