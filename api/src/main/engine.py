@@ -28,6 +28,7 @@ import time
 from .batch_attention import attend_to_own_keys, forget
 from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, PrefixCaches, new_cache, parts
+from .reply_marks import ReplyMarks
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
@@ -98,6 +99,7 @@ class _LockedTokenizer:
     def __init__(self, tokenizer: Any, lock: threading.Lock):
         object.__setattr__(self, "_tokenizer", tokenizer)
         object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "marks", ReplyMarks(tokenizer))
 
     def __call__(self, *args, **kwargs):
         with self._lock:
@@ -107,9 +109,11 @@ class _LockedTokenizer:
         with self._lock:
             return self._tokenizer.encode(*args, **kwargs)
 
-    def decode(self, *args, **kwargs):
+    def decode(self, tokens, *args, skip_special_tokens=False, **kwargs):
         with self._lock:
-            return self._tokenizer.decode(*args, **kwargs)
+            if skip_special_tokens and self.marks.by_id:
+                return self.marks.decode(self._tokenizer.decode, tokens)
+            return self._tokenizer.decode(tokens, *args, skip_special_tokens=skip_special_tokens, **kwargs)
 
     def apply_chat_template(self, *args, **kwargs):
         with self._lock:
@@ -458,6 +462,9 @@ class Engine:
         self._wait_for_kept_graphs(cancel)
         # The compile rests while a request runs, a batched one too: they would share the cores.
         with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
+            marks = getattr(self.tokenizer, "marks", None)
+            if marks is not None and marks.thinks_already(input_ids):
+                yield "<think>\n"
             yield from chunks
 
     def _wait_for_kept_graphs(self, cancel=None, most: float = 20.0) -> None:

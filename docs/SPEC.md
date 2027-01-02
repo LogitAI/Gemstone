@@ -1094,13 +1094,17 @@ and the built-in harness is not involved.
   downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
 - The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
 - **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
-  model writes JSON (Qwen3) or tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5). The text says which; for tags the
-  tool's schema says which values are not text. A block that is neither is returned as text.
+  model writes JSON (Qwen3), tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5) or Gemma 4's own form
+  (`call:NAME{key:<|"|>text<|"|>}`). The text says which; for tags the tool's schema says which values are not text. A
+  block that is none of them is returned as text.
+- **Gemma 4's marks** (`api/src/main/reply_marks.py`). It marks thoughts and calls with special tokens, which decoding
+  drops. The engine gives them out as `<think>` and `<tool_call>`, so that the app and every API read one form. After a
+  tool's result its prompt opens the thought itself; the reply then starts with `<think>`.
 - **Prefix reuse with Claude Code.** Its first system block can carry a line `x-anthropic-billing-header`. If that line
   differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
   remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.
 
-Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
+Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, and message batches.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
 behind the real server it ran two tool calls, one in each form, and sent the results back. The connection works, but Qwen3-0.6B is too small for
