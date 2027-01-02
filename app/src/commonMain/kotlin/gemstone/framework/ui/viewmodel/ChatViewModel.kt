@@ -113,6 +113,8 @@ data class ChatUiState(
 object ChatViewModel {
     private val chatHistory = ChatHistory()
 
+    // Written only with `update`: the events, the state of the connection and the user's typing change it from different
+    // threads, and `value = value.copy(...)` would put back what another one has just changed (SPEC S2.3, #390).
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
@@ -171,6 +173,13 @@ object ChatViewModel {
         currentChatId = null
     }
 
+    /** Changes the turn in flight, if there is one. */
+    private inline fun updateCurrent(change: (Conversation) -> Conversation) {
+        _uiState.update { state -> state.currentMessage?.let { state.copy(currentMessage = change(it)) } ?: state }
+    }
+
+    private fun Conversation.done(text: String) = copy(assistant = text, isThinking = false)
+
     /** Loads the saved chats for the sidebar. */
     fun loadSavedChats() {
         savedChats = chatArchive.chats
@@ -221,40 +230,14 @@ object ChatViewModel {
             // flatMapLatest: the chat follows the active transport when it changes (S3.1)
             ChatTransports.activeFlow.flatMapLatest { it.events }.collect { event: ChatEvent ->
                 when (event) {
-                    is ChatEvent.MessageReceived -> {
-                        if (event.isThinking) {
-                            _uiState.value = _uiState.value.copy(
-                                currentMessage = _uiState.value.currentMessage?.copy(
-                                    thoughts = (_uiState.value.currentMessage?.thoughts?.trimStart() ?: "") + event.content
-                                )
-                            )
-                        } else {
-                            _uiState.value = _uiState.value.copy(
-                                currentMessage = _uiState.value.currentMessage?.copy(
-                                    assistant = (_uiState.value.currentMessage?.assistant?.trimStart() ?: "") + event.content
-                                )
-                            )
-                        }
+                    is ChatEvent.MessageReceived -> updateCurrent {
+                        if (event.isThinking) it.copy(thoughts = it.thoughts.trimStart() + event.content)
+                        else it.copy(assistant = it.assistant.trimStart() + event.content)
                     }
 
-                    is ChatEvent.ThinkingStarted -> {
-                        _uiState.value = _uiState.value.copy(
-                            currentMessage = _uiState.value.currentMessage?.copy(
-                                isThinking = true
-                            )
-                        )
-                    }
+                    is ChatEvent.ThinkingStarted -> updateCurrent { it.copy(isThinking = true) }
 
-                    is ChatEvent.ThinkingEnded -> {
-                        _uiState.value = _uiState.value.copy(
-                            currentMessage = _uiState.value.currentMessage?.thoughts?.let {
-                                _uiState.value.currentMessage?.copy(
-                                    isThinking = false,
-                                    thoughts = it.trim()
-                                )
-                            }
-                        )
-                    }
+                    is ChatEvent.ThinkingEnded -> updateCurrent { it.copy(isThinking = false, thoughts = it.thoughts.trim()) }
 
                     is ChatEvent.ToolCallReceived -> {
                         val keys = event.toolCall.jsonObject.keys
@@ -266,13 +249,8 @@ object ChatViewModel {
                                     val functionName = data["function"]?.jsonObject?.get("name")?.jsonPrimitive?.content ?: ""
                                     val toolKey = "$functionName(): $id"
 
-                                    val currentMsg = _uiState.value.currentMessage
-                                    if (currentMsg != null && !currentMsg.tools.containsKey(toolKey)) {
-                                        val newTools = currentMsg.tools + (toolKey to false)
-
-                                        _uiState.value = _uiState.value.copy(
-                                            currentMessage = currentMsg.copy(tools = newTools)
-                                        )
+                                    updateCurrent {
+                                        if (toolKey in it.tools) it else it.copy(tools = it.tools + (toolKey to false))
                                     }
                                 }
                             }
@@ -304,28 +282,19 @@ object ChatViewModel {
 
                     is ChatEvent.MessageComplete -> {
                         // Add assistant message to history and UI
-                        val data = _uiState.value.currentMessage?.assistant?.trim()
-                        if (data.isNullOrEmpty()) {
+                        val reply = _uiState.value.currentMessage
+                        val text = reply?.assistant?.trim()
+                        if (reply == null || text.isNullOrEmpty()) {
                             // An empty reply is an error, not a message (SPEC S2.3)
                             failTurn("The server sent an empty reply, please try again.")
                             return@collect
                         }
-                        val assistantMessage = data
-                        chatHistory.add(ChatRole.ASSISTANT.value, assistantMessage)
-                        val currentMessage = Conversation(
-                            user = _uiState.value.currentMessage?.user ?: "",
-                            assistant = assistantMessage,
-                            thoughts = _uiState.value.currentMessage?.thoughts ?: "",
-                            thoughtElapsed = _uiState.value.currentMessage?.thoughtElapsed ?: 0f,
-                            isThinking = false,
-                            tools = _uiState.value.currentMessage?.tools ?: emptyMap()
-                        )
-
-                        _uiState.value = _uiState.value.copy(
-                            messages = _uiState.value.messages + currentMessage,
-                            currentMessage = null,
-                            isResponding = false
-                        )
+                        chatHistory.add(ChatRole.ASSISTANT.value, text)
+                        // The time of thinking is the last that arrives; it is taken from the state as it is then
+                        val currentMessage = _uiState.getAndUpdate {
+                            val current = it.currentMessage ?: return@getAndUpdate it  // (another chat was opened meanwhile)
+                            it.copy(messages = it.messages + current.done(text), currentMessage = null, isResponding = false)
+                        }.currentMessage?.done(text) ?: return@collect
                         saveCurrentChat()
                         val elapsed = maxOf(
                             currentMessage.thoughtElapsed,
@@ -350,27 +319,14 @@ object ChatViewModel {
             ChatTransports.activeFlow.flatMapLatest { it.state }.collect { state ->
                 when (state) {
                     is ChatState.Connected -> {
-                        _uiState.value = _uiState.value.copy(
-                            isConnected = true,
-                            error = null
-                        )
+                        _uiState.update { it.copy(isConnected = true, error = null) }
                     }
 
                     is ChatState.Disconnected -> {
-                        _uiState.value = _uiState.value.copy(
-                            isConnected = false
-                        )
+                        _uiState.update { it.copy(isConnected = false) }
                     }
 
-                    is ChatState.Thinking -> {
-                        _uiState.value = _uiState.value.copy(
-                            currentMessage = _uiState.value.currentMessage?.thoughtElapsed?.let {
-                                _uiState.value.currentMessage?.copy(
-                                    thoughtElapsed = it + state.elapsedSeconds,
-                                )
-                            }
-                        )
-                    }
+                    is ChatState.Thinking -> updateCurrent { it.copy(thoughtElapsed = it.thoughtElapsed + state.elapsedSeconds) }
 
                     is ChatState.Error -> failTurn(state.message)
 
@@ -381,7 +337,7 @@ object ChatViewModel {
     }
 
     fun setMessageInput(input: String) {
-        _uiState.value = _uiState.value.copy(messageInput = input)
+        _uiState.update { it.copy(messageInput = input) }
     }
 
     fun sendMessage() {
@@ -390,14 +346,14 @@ object ChatViewModel {
         println("INFO: Sending message: $messageInput")
 
         coroutineScope.launch {
-            _uiState.value = _uiState.value.copy(isResponding = true, error = null, failedPrompt = null)
-
             // Add user message to UI
-            val userMessage = Conversation(messageInput)
-            _uiState.value = _uiState.value.copy(
-                currentMessage = userMessage,
-                messageInput = ""
-            )
+            _uiState.update {
+                it.copy(
+                    isResponding = true, error = null, failedPrompt = null, currentMessage = Conversation(messageInput),
+                    // (what was typed after the message was sent stays)
+                    messageInput = if (it.messageInput.trim() == messageInput) "" else it.messageInput
+                )
+            }
 
             val transport = ChatTransports.active
             if (transport.sessionId == null) {
@@ -430,8 +386,7 @@ object ChatViewModel {
 
     /** Sends the failed prompt again. */
     fun retry() {
-        val retry = _uiState.value.retryInput() ?: return
-        _uiState.value = retry
+        if (_uiState.getAndUpdate { it.retryInput() ?: it }.failedPrompt == null) return
         sendMessage()
     }
 

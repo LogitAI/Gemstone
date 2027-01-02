@@ -1257,6 +1257,9 @@ Code: `app/build.gradle.kts`, `app/src/iosMain/swift/iosApp.xcodeproj/project.pb
   reply that ends mid-construct (an unclosed inline marker, link, code fence or table row) renders
   its text without errors. Test: `app/src/commonTest/.../ui/compose/screen/chat/MarkdownParserTest.kt`.
 - Shows the model's reasoning as a collapsible block with elapsed seconds.
+- Nothing is lost when a part of a reply, the end of the connection and the user's typing come at the
+  same moment: each changes the state of the screen in one step (#390). Before, a finished reply could
+  disappear and the chat waited for ever. Test: `InAppChatTest` (typing during a reply, many short replies).
 - The text of a prompt, a reply and the reasoning can be selected and copied (#202): with the mouse
   on desktop and web, with a long press on Android and iOS. Styled Markdown copies as its text,
   without the markers. A message bubble is therefore a plain surface, not a button: a press on it

@@ -24,7 +24,10 @@ import kotlin.time.Duration.Companion.seconds
  * to observe them. The engine here is a fake; the real one runs Gemstone's Python engine in the app.
  */
 class InAppChatTest {
-    private class FakeEngine(val started: CompletableDeferred<Unit> = CompletableDeferred(Unit)) : InAppEngine {
+    private class FakeEngine(
+        val started: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+        val reply: List<String> = listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>"),
+    ) : InAppEngine {
         val prompts = mutableListOf<String>()
         val models = mutableListOf<String>()
 
@@ -50,7 +53,7 @@ class InAppChatTest {
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = flow {
             models += modelId
             prompts += message
-            for (chunk in listOf("<think>", "weighing", "</think>", "Hello", " offline", "<EOS>")) emit(chunk)
+            for (chunk in reply) emit(chunk)
         }
 
         override suspend fun pullPlan(modelId: String): Result<DownloadPlan> = Result.failure(NotImplementedError())
@@ -79,11 +82,11 @@ class InAppChatTest {
         NetworkActivity.refuseConnections = false
     }
 
-    private fun waitFor(what: String, condition: () -> Boolean) {
+    private fun waitFor(what: String, pause: Long = 20, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000
         while (!condition()) {
             if (System.currentTimeMillis() > deadline) fail("timed out waiting for $what")
-            Thread.sleep(20)
+            Thread.sleep(pause)
         }
     }
 
@@ -167,6 +170,38 @@ class InAppChatTest {
         engine.started.complete(Unit)
         waitFor("the reply") { ChatViewModel.uiState.value.messages.lastOrNull()?.assistant == "Hello offline" }
         assertEquals(listOf("on-device/tiny"), engine.models)
+    }
+
+    @Test
+    fun nothingIsLostWhenTheUserTypesWhileAReplyArrives() {
+        // #390: the reply, the state of the connection and the input are written from different threads
+        val words = List(2_000) { "w$it " }
+        val engine = FakeEngine(reply = words + "<EOS>")
+        ChatTransports.active = InAppChatTransport(engine)
+        ChatViewModel.setMessageInput("Hi")
+        ChatViewModel.sendMessage()
+        waitFor("the prompt to be sent") { engine.prompts.isNotEmpty() }
+        var typed = ""
+        var i = 0
+        waitFor("the reply", pause = 0) {
+            typed = "typed ${i++}"
+            ChatViewModel.setMessageInput(typed)
+            assertEquals(typed, ChatViewModel.uiState.value.messageInput)
+            ChatViewModel.uiState.value.messages.isNotEmpty()
+        }
+        assertEquals(words.joinToString("").trim(), ChatViewModel.uiState.value.messages.single().assistant)
+        assertEquals(typed, ChatViewModel.uiState.value.messageInput)
+    }
+
+    @Test
+    fun everyReplyOfManyShortOnesIsShown() {
+        // #390: the end of a reply and the end of its connection come at the same moment
+        ChatTransports.active = InAppChatTransport(FakeEngine())
+        repeat(500) { turn ->
+            ChatViewModel.setMessageInput("Hi")
+            ChatViewModel.sendMessage()
+            waitFor("reply $turn", pause = 0) { ChatViewModel.uiState.value.messages.size > turn }
+        }
     }
 
     @Test
