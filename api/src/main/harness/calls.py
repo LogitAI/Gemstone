@@ -1,0 +1,215 @@
+""" Running the calls of one round, and what the model and the client are told about them (SPEC S1.6). """
+from json import dumps, loads, JSONDecodeError
+from typing import Union
+from datetime import datetime
+from uuid import uuid4
+from copy import deepcopy
+
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import os
+
+from .tools import FunctionCalling
+from .tools.connection import is_no_connection
+
+
+# The tools that need the internet (SPEC S3.2, #190). When one of them could not connect, the model gets
+# an "unavailable offline" result instead of the connection error, so the chat continues without it.
+NETWORK_TOOLS = frozenset({
+    "get_weather", "get_weather_forecast", "get_calendar_events", "get_upcoming_holidays", "get_exchange_rate",
+    "search_web", "search_website", "fetch_webpage",
+})
+
+
+def offline_result(name: str, result) -> str | None:
+    """ The "unavailable offline" result for `name`'s `result`, or None when it is not a connection failure. """
+    if name not in NETWORK_TOOLS:
+        return None
+    text = result if isinstance(result, str) else dumps(result, ensure_ascii=False, default=str)
+    if not is_no_connection(text):
+        return None
+    return (f"Unavailable offline: {name} needs the internet, and this device could not connect. "
+            "Answer without it, and say that this information could not be fetched.")
+
+
+class FunctionCallResult(list):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        self.job_list = []
+        self.append(dict(
+            role="assistant",
+            content="",
+            tool_calls=self.job_list
+        ))
+
+        self.schemas: list[dict] = FunctionCalling.DEFAULT.schemas
+        self.implementations: dict = FunctionCalling.DEFAULT.implementations
+
+        self.__queue_mutex = threading.Lock()
+        self.__job_done = threading.Condition(self.__queue_mutex)  # notified when a job completes
+        self.__thread_pool = ThreadPoolExecutor()
+        self.__completed_jobs = 0
+        self.__message_queue: list[str] = []
+
+    def register_tools(self, schemas: list[dict], implementations: dict):
+        """ Register tools with their schemas and implementations """
+        if self.job_list:
+            raise RuntimeError("Cannot register tools after job list has been created.")
+        else:
+            self.schemas = schemas
+            # Keep only the implementations that are in the schemas
+            names = {schema['name'] for schema in schemas}
+            self.implementations = {
+                name: impl for name, impl in implementations.items() if name in names
+            }
+
+    @property
+    def state(self):
+        with self.__queue_mutex:
+            if not self.__message_queue:
+                return None
+            else:
+                # Return the current state of the message queue
+                queue = self.__message_queue
+                self.__message_queue = []
+                return "\n" + "\n".join(queue)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """ Block until no tool call is pending (or `timeout` seconds pass); True when none is. """
+        with self.__job_done:
+            return self.__job_done.wait_for(lambda: len(self.job_list) == self.__completed_jobs, timeout)
+
+    def finalize(
+        self,
+        history_list: list,
+        tag: tuple[str, str] = ("<tool_call>", "</tool_call>"),
+        print_output: bool = False
+    ) -> Union[str, False]:
+        # Check if there are any pending tool calls
+        with self.__queue_mutex:
+            if len(self.job_list) != self.__completed_jobs:
+                return False
+            else:  # If no pending tool calls, finalize the result
+                if len(self) < 2:  # If there is no history, return an empty string
+                    return ""
+
+                # Update the history with the current state
+                if print_output:
+                    print("\r"+repr(self), end="\n\n", flush=True)
+                history_list.extend(deepcopy(list(self)))
+
+                # Dump client-side tool call history
+                state = ""
+                if self.__message_queue:
+                    state = "\n" + "\n".join(self.__message_queue)
+                for data in self[1:]:
+                    if 'tool_call_id' in data:
+                        data['content'] = f"<cached_result:{data['tool_call_id']}>"
+                result = state + "\n" + tag[0] + "\n" + dumps(dict(history=self), ensure_ascii=False) + "\n" + tag[1]
+
+                # Clear the job list and message queue
+                self.job_list = []
+                self[:] = self[:1]
+                self.__completed_jobs = 0
+                self.__message_queue = []
+                return result
+
+    def stage(
+        self,
+        calling: str,
+        tag: tuple[str, str] = ("<tool_call>", "</tool_call>"),
+        tool_call_caches: dict | None = None
+    ):
+        with self.__queue_mutex:
+            # Unique within a session: the cache is keyed by this id (the timestamp alone has
+            # one-second resolution, so calls staged in the same second used to collide).
+            job_id = datetime.now().strftime("call_%Y%m%d%H%M%S_") + uuid4().hex[:8]
+            name, arguments, error = self.__parse(calling)
+
+            self.job_list.append(dict(id=job_id, function=dict(
+                name=name,
+                arguments=arguments
+            )))
+            self.__message_queue.append(tag[0] + "\n" + dumps(dict(call=dict(id=job_id, function=dict(
+                name=name, arguments=deepcopy(arguments)
+            ))), ensure_ascii=False) + "\n" + tag[1])
+
+            self.__thread_pool.submit(self.do, job_id, name, arguments, tag, tool_call_caches, error)
+
+    @staticmethod
+    def __parse(calling: str):
+        """ Split a tool call into (name, arguments, error); a malformed call carries an error text. """
+        try:
+            params = loads(calling)
+        except (JSONDecodeError, TypeError, RecursionError) as e:
+            return None, {}, f"Error: the tool call is not valid JSON ({e}). Send {{\"name\": ..., \"arguments\": {{...}}}}."
+        if not isinstance(params, dict):
+            return None, {}, "Error: the tool call must be a JSON object with \"name\" and \"arguments\"."
+        name, arguments = params.get("name"), params.get("arguments")
+        if not isinstance(name, str) or not name:
+            return None, {}, "Error: the tool call has no \"name\"."
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return name, {}, f"Error: the arguments of '{name}' must be a JSON object."
+        return name, arguments, None
+
+    @staticmethod
+    def tool_timeout() -> float:
+        """ Per-tool deadline in seconds: GEMSTONE_TOOL_TIMEOUT, default 30. """
+        try:
+            return float(os.environ.get("GEMSTONE_TOOL_TIMEOUT", "30"))
+        except ValueError:
+            return 30.0
+
+    def do(
+        self,
+        job_id: str,
+        name: str,
+        arguments: dict,
+        tag: tuple[str, str] = ("<tool_call>", "</tool_call>"),
+        tool_call_caches: dict | None = None,
+        error: str | None = None
+    ):
+        # Execute the function on its own daemon thread so a stuck tool can be abandoned at the deadline
+        if error is not None:
+            result = error
+        else:
+            outcome: list = []
+
+            def run():
+                try:
+                    if name not in self.implementations:
+                        raise ValueError(f"Function '{name}' is not registered.")
+                    if name == "get_cache_data":
+                        outcome.append(self.implementations[name](**arguments, tool_call_caches=tool_call_caches))
+                    else:
+                        outcome.append(self.implementations[name](**arguments))
+                except Exception as e:
+                    outcome.append(str(e))
+
+            worker = threading.Thread(target=run, name=f"tool-{name}", daemon=True)
+            worker.start()
+            timeout = self.tool_timeout()
+            worker.join(timeout)
+            result = outcome[0] if outcome else f"Error: tool '{name}' timed out after {timeout:g} seconds."
+            result = offline_result(name, result) or result
+
+        # Keep the full result server side; the client history only gets a placeholder
+        if tool_call_caches is not None:
+            tool_call_caches[job_id] = result
+
+        # History and result handling
+        with self.__queue_mutex:
+            # Server side
+            self.append(dict(role="tool", tool_call_id=job_id, content=result))
+
+            # Client side
+            self.__message_queue.append(tag[0] + "\n" + dumps(dict(result=dict(id=job_id, function=dict(
+                name=name, content=f"<cached_result:{job_id}>"
+            ))), ensure_ascii=False) + "\n" + tag[1])  # for immediate response
+
+            # Increment the completed job count
+            self.__completed_jobs += 1
+            self.__job_done.notify_all()

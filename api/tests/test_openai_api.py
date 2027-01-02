@@ -22,7 +22,7 @@ from api.tests.test_ollama_api import QWEN, FakeStore
 class FakeTokenizer:
     """ One token per whitespace-separated word, enough for usage and `length`. """
 
-    def apply_chat_template(self, messages, tools=None, chat_template=None, add_generation_prompt=True, tokenize=False):
+    def apply_chat_template(self, messages, tools=None, chat_template=None, add_generation_prompt=True, tokenize=False, **_):
         return " ".join(str(m.get("content") or "") for m in messages)
 
     def encode(self, text, add_special_tokens=False):
@@ -140,9 +140,9 @@ def test_reasoning_is_moved_out_of_content(client, fake):
 
 
 def test_tool_call_is_returned_not_executed(client, fake, monkeypatch):
-    from api.src.main.models import base
+    from api.src.main.harness import Harness
     executed = []
-    monkeypatch.setattr(base.BaseModel, "parse_tool_calling", lambda *a, **k: executed.append(a))
+    monkeypatch.setattr(Harness, "parse_tool_calling", lambda *a, **k: executed.append(a))
     fake.chunks = TOOL_CALL_CHUNKS
 
     body = chat(client, tools=[WEATHER_TOOL]).json()

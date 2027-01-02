@@ -108,7 +108,7 @@ def test_sessions_on_one_model_share_its_engine(setup):
 
 
 def test_websocket_uses_the_model_class_and_keeps_its_system_prompt(setup):
-    from api.src.main.models.qwen3.model import system_prompt
+    from api.src.main.harness.profiles import system_prompt
 
     c = setup["client"]
     ws_chat(c, new_session(c))
@@ -202,9 +202,9 @@ def test_websocket_switch_waits_for_an_openai_generation(setup):
 def test_api_models_lists_the_registry_models_in_the_app_shape(setup):
     body = setup["client"].get("/api/models").json()
     assert {"qwen3", "default"} <= set(body)
-    assert body["qwen3"] == {"model_name": "Qwen 3", "model_description": "Qwen 3 0.6B"}
+    assert body["qwen3"] == {"model_name": "Qwen 3", "model_description": "Qwen 3 0.6B", "downloaded": True}
     assert SMOL in body  # a pulled Hugging Face model can be used too
-    assert all(set(v) == {"model_name", "model_description"} for v in body.values())
+    assert all(set(v) == {"model_name", "model_description", "downloaded"} for v in body.values())
     assert set(body) == {m["id"] for m in registry_module.registry.models()}
 
 
@@ -221,13 +221,14 @@ def test_model_list_is_gone_from_settings():
 # -- model classes ------------------------------------------------------------------------------------
 
 def test_names_map_to_their_model_class():
+    from api.src.main.harness import profile_for
     from api.src.main.models.qwen3 import Qwen3Model
 
     assert registry_module.model_class_for(QWEN) is Qwen3Model
     plain = registry_module.model_class_for(SMOL)
     assert issubclass(plain, BaseModel) and not issubclass(plain, Qwen3Model)
     assert plain.model_id == SMOL
-    assert plain.supported_tools.schemas == []
+    assert profile_for(SMOL).tools.schemas == [] and profile_for(SMOL).instructions([], "Hi") == ""
 
 
 def test_model_classes_are_not_singletons():

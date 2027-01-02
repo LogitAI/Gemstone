@@ -77,6 +77,24 @@ def capability_skip_reason(capability, engine=None):
         why = quantization_unavailable("q8_0")
         if why:
             return f"q8_0 quantisation unavailable on torchnative {version}: {why}"
+    elif capability == "background_compile":
+        try:
+            from torchnative.compile import in_background  # noqa: F401
+        except ImportError as e:
+            return f"compiling in the background unavailable on torchnative {version}: {e}"
+    elif capability == "gemma_quantizer":
+        import torch
+        try:
+            torch.ones(2, dtype=torch.uint8) >> 4  # how transformers' Gemma quantizer unpacks its weights
+        except NotImplementedError as e:
+            return f"transformers' Gemma quantizer does not run on torchnative {version}, no >> for uint8: {e}"
+    elif capability == "gemma4":
+        import torch
+        try:
+            # transformers scales Gemma 4's rotary frequencies this way while it builds the model without storage.
+            torch.ones(2, device="meta").div_(1.0)
+        except NotImplementedError as e:
+            return f"Gemma 4 cannot be loaded on torchnative {version}, no meta kernel for aten.div_.Scalar: {e}"
     return None
 
 

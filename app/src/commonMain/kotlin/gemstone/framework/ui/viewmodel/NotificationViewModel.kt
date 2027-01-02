@@ -53,6 +53,11 @@ object NotificationViewModel {
         )
     }
 
+    /** Records a notification when a model could not be removed. */
+    fun notifyModelRemovalFailed(modelId: String, detail: String?) {
+        add(title = "Model removal failed", message = modelId + detail?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty())
+    }
+
     /** Records a notification when a model download (`POST /api/pull`) completes or fails. */
     fun notifyModelDownload(modelId: String, success: Boolean, detail: String? = null) {
         if (success) {

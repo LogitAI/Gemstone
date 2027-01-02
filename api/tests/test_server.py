@@ -12,18 +12,11 @@ from api.src.main import registry as registry_module
 from api.src.main import server
 from api.src.main.models.base import BaseModel
 from api.src.main.registry import Registry
-from api.src.main.models.config import ChatHistory
-from api.src.main.utils import FunctionCalling
 
 
 class TinyModel(BaseModel):
     model_id = "test"
-    supported_tools = FunctionCalling.DISABLED
-
-    def chat(self, chat_history: ChatHistory, user_prompt: str, **kwargs):
-        kwargs.setdefault("temperature", 0)
-        kwargs.setdefault("max_new_tokens", 16)
-        return super().chat(chat_history, user_prompt, **kwargs)
+    sampling = dict(BaseModel.sampling, temperature=0, max_new_tokens=16)
 
 
 @pytest.fixture
@@ -77,9 +70,9 @@ def test_disconnect_mid_stream_stops_generation_and_frees_the_model(client, engi
         produced.append(sequences.shape[1] - kwargs["input_ids"].shape[1])
         return output
 
+    monkeypatch.setattr(engine, "_compiled", None)  # answers by its own `generate`, once its graphs are ready
     monkeypatch.setattr(engine.model, "generate", recording_generate)
-    monkeypatch.setattr(TinyModel, "chat", lambda self, history, prompt, **kw: BaseModel.chat(
-        self, history, prompt, **{"temperature": 0, "max_new_tokens": 400, "min_new_tokens": 400, **kw}))
+    monkeypatch.setattr(TinyModel, "sampling", dict(TinyModel.sampling, max_new_tokens=400, min_new_tokens=400))
 
     ws = open_chat(client)
     ws.receive_text()
@@ -105,16 +98,18 @@ def test_websocket_reuses_session_kv_prefix_across_turns(client, engine, monkeyp
     # on the session, crops it to the longest common prefix with the next turn's prompt tokens, and
     # prefills only the suffix while producing the same greedy reply as a fresh generation.
     from api.src.main import settings
+    from api.src.main.kv_cache import cache_argument
 
     prefilled = []
     original_prefill = engine.model._prefill
 
     def recording_prefill(input_ids, generation_config, model_kwargs, *args, **kwargs):
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get(cache_argument())
         past_len = cache.get_seq_length() if cache is not None else 0
         prefilled.append((past_len, input_ids.shape[1] - past_len))
         return original_prefill(input_ids, generation_config, model_kwargs, *args, **kwargs)
 
+    monkeypatch.setattr(engine, "_compiled", None)  # it has a `_prefill` of its own, once its graphs are ready
     monkeypatch.setattr(engine.model, "_prefill", recording_prefill)
 
     session_id = client.post("/api/sessions/").json()["session_id"]
@@ -139,7 +134,7 @@ def test_websocket_reuses_session_kv_prefix_across_turns(client, engine, monkeyp
 
     # Compare turn 2 with a fresh session (cold cache) given the exact same history and time prefix.
     fresh_id = client.post("/api/sessions/").json()["session_id"]
-    settings.Session(session_id=fresh_id).created_prefix = session.created_prefix
+    settings.Session(session_id=fresh_id).created = session.created
     reply2_fresh = turn(fresh_id, history2, "The capital of Germany is")
 
     assert prefilled[0][0] == 0 and prefilled[0][1] > 0  # turn 1: cold cache, prefills all prompt tokens

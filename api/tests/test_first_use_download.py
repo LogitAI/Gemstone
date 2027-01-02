@@ -97,6 +97,46 @@ def test_download_writes_refs_main_so_the_default_revision_loads_offline(hub):
     assert HFStore().get(REPO) is not None
 
 
+def free_space(monkeypatch, size):
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(total=10**12, used=0, free=size))
+
+
+def test_a_pull_plan_tells_the_size_and_the_free_space_and_downloads_nothing(hub, monkeypatch):
+    single(hub)
+    size = len(hub.files["config.json"]) + len(hub.files["model.safetensors"])
+    free_space(monkeypatch, 5000)
+    assert HFStore().pull_plan(REPO) == dict(model=REPO, size=size, download_size=size, free_space=5000, downloaded=False)
+    assert hub.fetched == []
+
+    HFStore().download(REPO)
+    (hub.cache / "models--someone--fresh-model" / "snapshots" / SHA / "model.safetensors").unlink()
+    plan = HFStore().pull_plan(REPO)  # one file is there from an earlier download
+    assert (plan["size"], plan["download_size"], plan["downloaded"]) == (size, len(hub.files["model.safetensors"]), False)
+    HFStore().download(REPO)
+    plan = HFStore().pull_plan(REPO)
+    assert (plan["size"], plan["download_size"], plan["downloaded"]) == (size, 0, True)
+
+
+def test_a_pull_that_does_not_fit_is_refused_before_the_first_file(hub, monkeypatch):
+    from api.src.main.registry import ModelUnavailable, NotEnoughSpace
+
+    single(hub)
+    size = len(hub.files["config.json"]) + len(hub.files["model.safetensors"])
+    free_space(monkeypatch, size - 1)
+    with pytest.raises(NotEnoughSpace, match="nothing was downloaded") as refused:
+        HFStore().download(REPO)
+    assert hub.fetched == []
+    assert str(ModelUnavailable.from_error(REPO, refused.value)) == str(refused.value), "not taken for a lost connection"
+    free_space(monkeypatch, size)
+    HFStore().download(REPO)
+    free_space(monkeypatch, 0)
+    HFStore().download(REPO)  # all of it is there: it needs no room
+
+
+def test_the_free_space_is_that_of_the_disk_of_a_store_without_a_directory_yet(hub):
+    assert HFStore(str(hub.cache / "not" / "yet"))._free_space() > 0
+
+
 def test_a_snapshot_without_weights_is_not_present(hub):
     single(hub)
     HFStore().download(REPO)

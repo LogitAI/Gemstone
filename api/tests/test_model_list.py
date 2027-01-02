@@ -9,6 +9,8 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 import uuid
 from types import SimpleNamespace
 
@@ -91,6 +93,25 @@ def test_causal_lm_repos_are_listed(hub, config):
     assert [m.hf_id for m in HFStore().list()] == ["someone/lm"]
 
 
+def test_a_list_does_not_wait_for_torch(hub):
+    """ E4B's config.json has no `architectures`: the table of model types is read, not imported with all of torch. """
+    cached(hub, "someone/lm", {"model_type": "gemma4_text"})
+    code = ("import sys; from api.src.main.registry import HFStore; "
+            f"print([m.hf_id for m in HFStore({str(hub.cache)!r}).list()], 'torch' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert done.stdout.split("\n")[0] == "['someone/lm'] False", done.stderr
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_table_of_model_types_is_that_of_transformers(monkeypatch, readable):
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+    if not readable:
+        monkeypatch.setattr(registry_module.importlib.util, "find_spec", lambda name: None)
+    registry_module._causal_lm_types.cache_clear()
+    assert registry_module._causal_lm_types() == frozenset(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES)
+    registry_module._causal_lm_types.cache_clear()
+
+
 @pytest.mark.parametrize("config", NOT_CAUSAL)
 def test_other_repos_are_not_listed(hub, config):
     cached(hub, "someone/other", config)
@@ -107,6 +128,39 @@ def test_registry_models_hides_other_repos_but_keeps_catalogue_and_aliases(hub):
     ids = [m["id"] for m in reg.models()]
     assert "someone/lm" in ids and "mine:latest" in ids and "qwen3" in ids and "default" in ids
     assert "google/bert" not in ids and "bert-copy:latest" not in ids
+    downloaded = {m["id"]: m.get("downloaded") for m in reg.models()}
+    assert downloaded["someone/lm"] is True and downloaded["qwen3"] is False
+    assert downloaded["mine:latest"] is None, "a derived model has no weights of its own"
+
+
+E4B = "google/gemma-4-E4B-it-qat-mobile-transformers"
+
+
+@pytest.mark.parametrize("memory, enough", [(7_442_744 * 1024, True), (6_000_000_000, False), (None, True)])
+def test_an_offer_has_its_size_and_whether_the_device_has_the_memory(hub, monkeypatch, memory, enough):
+    monkeypatch.setattr(registry_module, "device_memory", lambda: memory)
+    reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))
+    monkeypatch.setattr(registry_module, "registry", reg)
+    with TestClient(server.app) as c:
+        [offer] = c.get("/api/offers").json()
+        assert E4B not in c.get("/api/models").json()
+    assert offer["hf_id"] == E4B and offer["enough_memory"] is enough
+    assert offer["download_size"] == 3_557_294_507 and offer["memory"] > offer["download_size"]
+    assert not registry_module.in_catalogue(E4B), "a first use would download it"
+
+    cached(hub, E4B, CAUSAL[0])
+    assert reg.offers() == []
+
+
+@pytest.mark.parametrize("platform", ["darwin", "android", "ios"])
+@pytest.mark.parametrize("size, on_phones", [("E4B", True), ("E2B", False)])
+def test_of_gemma_4_only_e4b_drafts_on_phones(hub, monkeypatch, platform, size, on_phones):
+    monkeypatch.setattr(registry_module.sys, "platform", platform)
+    drafts, target = on_phones or platform == "darwin", f"google/gemma-4-{size}-it-qat-mobile-transformers"
+    cached(hub, f"google/gemma-4-{size}-it-assistant", CAUSAL[0])
+    reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))
+    assert bool(reg.assistants(target)) is drafts
+    assert bool(registry_module.assistant_options(target, reg.store, "auto")) is drafts
 
 
 def test_api_models_and_tags_hide_other_repos(hub, monkeypatch):
@@ -124,7 +178,7 @@ def test_listing_does_not_reread_safetensors_headers_per_call(hub, monkeypatch):
     cached(hub, "someone/lm", CAUSAL[0])
     calls = []
     real = registry_module.safetensors_stats
-    monkeypatch.setattr(registry_module, "safetensors_stats", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(registry_module, "safetensors_stats", lambda path, *more: calls.append(path) or real(path, *more))
     store = HFStore()
     store.list(), store.list(), store.list()
     assert len(calls) == 1

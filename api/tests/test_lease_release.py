@@ -66,6 +66,38 @@ def only(reg):
     return models[0] if models else None
 
 
+def wait_for_resident(reg, done, timeout=SWITCH_TIMEOUT):
+    """ Poll until `done(model)` holds for the one resident model; return that model (or the last one seen). """
+    deadline = time.monotonic() + timeout
+    while True:
+        model = only(reg)  # read once: between two reads the registry may be mid-switch and empty
+        if (model and done(model)) or time.monotonic() >= deadline:
+            return model
+        time.sleep(0.01)
+
+
+class Flickering:
+    """ A registry whose resident model is QWEN, then briefly none (mid-switch), then SMOL. """
+
+    def __init__(self):
+        self.calls = 0
+
+    def loaded(self):
+        self.calls += 1
+        if self.calls == 1:
+            return [{"hf_id": QWEN, "active": 0}]
+        if self.calls == 2:
+            return []
+        return [{"hf_id": SMOL, "active": 0}]
+
+
+def test_waiting_for_a_switch_survives_the_moment_no_model_is_resident():
+    # Run 46590273790 (macOS, 3.15t): the poll read the registry twice per pass and the second read
+    # fell in the window between the old model's eviction and the new one's load.
+    model = wait_for_resident(Flickering(), lambda m: m["hf_id"] == SMOL, timeout=1.0)
+    assert model == {"hf_id": SMOL, "active": 0}
+
+
 def scope_for(path, body, spec_version):
     return {
         "type": "http", "asgi": {"version": "3.0", "spec_version": spec_version}, "http_version": "1.1",
@@ -119,11 +151,9 @@ async def gone_before_start_23(path, body):
 def assert_released_once_and_switch_completes(setup):
     reg, released = setup["registry"], setup["released"]
     gc.collect()
-    deadline = time.monotonic() + SWITCH_TIMEOUT
-    while (only(reg) is None or only(reg)["active"]) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert only(reg) is not None and only(reg)["hf_id"] == QWEN
-    assert only(reg)["active"] == 0, "the lease on the streaming model was never released"
+    model = wait_for_resident(reg, lambda m: not m["active"])
+    assert model is not None and model["hf_id"] == QWEN
+    assert model["active"] == 0, "the lease on the streaming model was never released"
 
     switched = {}
 
@@ -236,10 +266,7 @@ def test_a_lease_granted_after_the_request_was_cancelled_is_released(setup):
 
     asyncio.run(asyncio.wait_for(run(), timeout=SWITCH_TIMEOUT))
     # asyncio's cancellation abandons the worker thread, which is granted SMOL once QWEN is free.
-    deadline = time.monotonic() + SWITCH_TIMEOUT
-    while not (only(reg) and only(reg)["hf_id"] == SMOL and setup["released"]) \
-            and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert only(reg)["hf_id"] == SMOL
-    assert only(reg)["active"] == 0, "the lease granted to the cancelled request leaked"
+    model = wait_for_resident(reg, lambda m: m["hf_id"] == SMOL and setup["released"])
+    assert model is not None and model["hf_id"] == SMOL
+    assert model["active"] == 0, "the lease granted to the cancelled request leaked"
     assert len(setup["released"]) == 1

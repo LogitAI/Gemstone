@@ -1,0 +1,2 @@
+from .configuration_qwen3_assistant import Qwen3AssistantConfig
+from .modeling_qwen3_assistant import Qwen3AssistantModel, Qwen3AssistantPreTrainedModel

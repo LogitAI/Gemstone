@@ -24,7 +24,9 @@ import gemstone.app.generated.resources.Res
 import gemstone.app.generated.resources.bell
 import gemstone.app.generated.resources.search
 import gemstone.app.generated.resources.sliders
+import gemstone.framework.network.AssistantStatus
 import gemstone.framework.network.ModelInfo
+import gemstone.framework.network.formatSize
 import gemstone.framework.storage.searchChats
 import gemstone.framework.ui.viewmodel.AIModelViewModel
 import gemstone.framework.ui.viewmodel.ChatViewModel
@@ -95,7 +97,7 @@ fun SideScreen(
         ) {
             SubtitleText(stringResource(Res.string.sidebar_models_section))
             SecondaryFluxIconButton(
-                onClick = {},
+                onClick = { AIModelViewModel.toggleModelManagement() },
                 iconResource = IconResource.Drawable(Res.drawable.sliders),
                 iconDescription = stringResource(Res.string.sidebar_models_section_desc),
                 elevation = ButtonDefaults.elevatedButtonElevation(0.4.dp),
@@ -119,7 +121,7 @@ fun SideScreen(
                 }
             }
             for (modelInfo in listOf(allEntry) + AIModelViewModel.availableAIModels) {
-                item(modelInfo) {
+                item(key = modelInfo.id) {  // an Android lazy-list key must fit in a Bundle (#286)
                     if (modelInfo.id == AIModelViewModel.selectedAIModel) {
                         PrimaryFluxButton(
                             onClick = { select(modelInfo) },
@@ -151,6 +153,10 @@ fun SideScreen(
                 }
             }
         }
+
+        if (AIModelViewModel.managingModels) ModelManagement()
+
+        AIModelViewModel.assistantStatus?.let { AssistantRow(it) }
 
         LaunchedEffect(Unit) { ChatViewModel.loadSavedChats() }
 
@@ -203,6 +209,42 @@ fun SideScreen(
                     onChatSelected()
                 }
             }
+        }
+    }
+}
+
+
+/** The assistant model of the selected model: a button to download it, its progress, or one to remove it. */
+@Composable
+private fun AssistantRow(status: AssistantStatus) {
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = Dimen.LAYOUT_PADDING, vertical = Dimen.LIST_ELEMENT_SPACING)
+    when (status) {
+        is AssistantStatus.Available -> BlurredFluxButton(
+            onClick = { AIModelViewModel.downloadAssistant(status.assistant) },
+            modifier = modifier,
+            shape = MaterialTheme.shapes.large.copy(Dimen.BIG_BUTTON_CORNER_RADIUS),
+            contentPadding = PaddingValues(Dimen.BIG_BUTTON_PADDING)
+        ) {
+            BodyText(stringResource(Res.string.assistant_download, formatSize(status.assistant.downloadSize)))
+        }
+        is AssistantStatus.Downloading -> {
+            val fraction = status.fraction
+            DownloadProgress(
+                if (fraction == null) stringResource(Res.string.assistant_downloading)
+                else stringResource(Res.string.assistant_downloading_percent, (fraction * 100).toInt()),
+                fraction, status.cancelling, modifier
+            ) { AIModelViewModel.cancelDownload(status.assistant.id) }
+        }
+        is AssistantStatus.Downloaded -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            BodyText(stringResource(Res.string.assistant_downloaded), modifier = Modifier.weight(1f))
+            SecondaryFluxIconButton(
+                onClick = { AIModelViewModel.requestAssistantRemoval(status.assistant) },
+                iconResource = IconResource.Vector(Icons.Default.Delete),
+                iconDescription = stringResource(Res.string.assistant_remove_desc),
+                modifier = Modifier,
+                shape = MaterialTheme.shapes.extraLarge,
+                elevation = ButtonDefaults.elevatedButtonElevation(0.dp)
+            )
         }
     }
 }

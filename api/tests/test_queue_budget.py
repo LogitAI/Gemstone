@@ -51,8 +51,9 @@ def make_engine(prompt_length=10, context=CONTEXT, batcher=True, queue_timeout=N
     engine._batcher = FakeBatcher() if batcher else None
     engine.queue_timeout = queue_timeout
     engine.exclusive_budgets = []
+    engine.alone_first = False
 
-    def exclusive(input_ids, max_new_tokens, *rest):
+    def exclusive(input_ids, max_new_tokens, *rest, **_):
         engine.exclusive_budgets.append(max_new_tokens)
         yield "exclusive"
 
@@ -73,6 +74,15 @@ def test_unset_budget_is_capped_to_the_kv_cache_so_the_request_batches():
 
     assert engine._batcher.budgets == [KV - 10]
     assert engine.exclusive_budgets == []
+
+
+def test_a_request_that_finds_the_model_free_runs_alone_with_the_same_budget():
+    engine = make_engine(prompt_length=10)
+    engine.alone_first = True
+    assert run(engine, max_new_tokens=0) == "exclusive"
+    assert engine.exclusive_budgets == [KV - 10]
+    with engine._gate.shared(lambda: None, lambda: None):
+        assert run(engine, max_new_tokens=0) == "batched"
 
 
 def test_unset_budget_follows_a_context_smaller_than_the_cache():
@@ -127,7 +137,7 @@ def test_an_unset_budget_without_batching_is_the_whole_context():
 def test_a_prompt_over_the_context_is_still_refused():
     engine = make_engine(prompt_length=CONTEXT + 1)
 
-    with pytest.raises(ValueError, match="exceeds the token limit"):
+    with pytest.raises(ValueError, match="exceeds the context length"):
         run(engine, max_new_tokens=0)
 
 

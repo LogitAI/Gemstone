@@ -10,8 +10,8 @@ Reasoning between `<think>` and `</think>` is removed from `content` and returne
 `reasoning_content`, the extension DeepSeek, vLLM and others use.
 """
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
-import inspect
 import json
+import logging
 import threading
 import time
 import uuid
@@ -23,8 +23,12 @@ from pydantic import BaseModel as Schema, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import registry as registry_module
+from . import security
 from .leases import LeasedStreamingResponse, acquire, once
-from .registry import ModelBusy, ModelUnavailable, in_catalogue, parse_keep_alive, unknown_model_message
+from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
+from .tool_calls import read_call
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter(prefix="/v1")
@@ -85,25 +89,30 @@ class APIError(Exception):
         return JSONResponse(status_code=self.status, content={"error": self.body})
 
 
-def _text(content: Any) -> str:
-    """ OpenAI content is a string, null, or a list of parts; the engine takes a string. """
+def _text(content: Any, model: str, param: str) -> str:
+    """ OpenAI content is a string, null, or a list of parts; the engine takes a string, so any other part is refused. """
     if content is None:
         return ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-    raise APIError(400, "Message content must be a string or a list of content parts.", param="messages")
+        for part in content:
+            kind = part.get("type") if isinstance(part, dict) else type(part).__name__
+            if kind != "text":
+                raise APIError(400, f"The model '{model}' reads text only here, so it cannot take a content part "
+                                    f"of type {kind!r}.", param=param)
+        return "".join(part.get("text") or "" for part in content)
+    raise APIError(400, "Message content must be a string or a list of content parts.", param=param)
 
 
-def _engine_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _engine_messages(messages: List[Dict[str, Any]], model: str) -> List[Dict[str, Any]]:
     """ OpenAI messages → the chat-template messages the engine takes. """
     converted = []
     for i, message in enumerate(messages):
         role = message.get("role")
         if role not in ("system", "developer", "user", "assistant", "tool"):
             raise APIError(400, f"messages[{i}] has an invalid role: {role!r}.", param=f"messages[{i}].role")
-        out = {"role": "system" if role == "developer" else role, "content": _text(message.get("content"))}
+        out = {"role": "system" if role == "developer" else role, "content": _text(message.get("content"), model, f"messages[{i}].content")}
         if role == "assistant":
             if isinstance(message.get("reasoning_content"), str):
                 out["reasoning_content"] = message["reasoning_content"]
@@ -140,15 +149,9 @@ def _select_tools(request: ChatCompletionRequest) -> Optional[List[Dict[str, Any
 
 
 def _model_defaults(model) -> Dict[str, Any]:
-    """ The sampling defaults a model declares on its `chat` method. """
-    try:
-        parameters = inspect.signature(model.chat).parameters
-    except (AttributeError, TypeError, ValueError):
-        return {}
-    return {
-        name: parameters[name].default for name in SAMPLING_PARAMETERS
-        if name in parameters and parameters[name].default is not inspect.Parameter.empty
-    }
+    """ The sampling defaults of the model. """
+    sampling = getattr(model, "sampling", None) or {}
+    return {name: sampling[name] for name in SAMPLING_PARAMETERS if name in sampling}
 
 
 # --- output parsing -----------------------------------------------------------------------------
@@ -188,8 +191,9 @@ class OutputParser:
     A tag split across chunks is held back until it is complete.
     """
 
-    def __init__(self, parse_tools: bool):
-        self.parse_tools = parse_tools
+    def __init__(self, tools: Optional[List[Dict[str, Any]]]):
+        self.tools = tools
+        self.parse_tools = bool(tools)
         self.state = "content"  # "content" | "reasoning" | "tool"
         self.buffer = ""
         self.trim = {"content": _Trim(), "reasoning": _Trim()}
@@ -199,15 +203,10 @@ class OutputParser:
         return [(channel, text)] if text else []
 
     def _tool_call(self, block: str) -> List[Event]:
-        try:
-            call = json.loads(block)
-            name = call["name"]
-            arguments = call.get("arguments", call.get("parameters", {}))
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        call = read_call(block, self.tools)
+        if call is None:
             return self._emit("content", TOOL_CALL + block + TOOL_CALL_END)
-        if not isinstance(arguments, str):
-            arguments = json.dumps(arguments, ensure_ascii=False)
-        return [("tool_call", {"name": name, "arguments": arguments})]
+        return [("tool_call", {"name": call[0], "arguments": json.dumps(call[1], ensure_ascii=False)})]
 
     def feed(self, text: str) -> List[Event]:
         self.buffer += text
@@ -252,15 +251,17 @@ class _StopMatcher:
         self.stops = [s for s in stops if s]
         self.buffer = ""
         self.stopped = False
+        self.hit: Optional[str] = None  # the sequence that ended it
 
     def feed(self, text: str) -> str:
         if not self.stops:
             return text
         self.buffer += text
-        hits = [i for i in (self.buffer.find(s) for s in self.stops) if i >= 0]
+        hits = [(self.buffer.find(s), s) for s in self.stops if s in self.buffer]
         if hits:
             self.stopped = True
-            ready, self.buffer = self.buffer[:min(hits)], ""
+            at, self.hit = min(hits)
+            ready, self.buffer = self.buffer[:at], ""
             return ready
         keep = _held_back(self.buffer, self.stops)
         ready, self.buffer = self.buffer[:len(self.buffer) - keep], self.buffer[len(self.buffer) - keep:]
@@ -273,6 +274,15 @@ class _StopMatcher:
 
 # --- generation ---------------------------------------------------------------------------------
 
+def count_prompt(engine, messages, tools, template_kwargs: Dict[str, Any]) -> int:
+    """ The tokens that `engine` reads for a request. """
+    text = engine.tokenizer.apply_chat_template(
+        messages, tools=tools, chat_template=getattr(engine, "chat_template", None),
+        add_generation_prompt=True, tokenize=False, **template_kwargs,
+    )
+    return len(engine.tokenizer.encode(text, add_special_tokens=False))
+
+
 class Generation:
     """
     One engine generation, stepped from worker threads. `step` returns the next batch of events,
@@ -280,14 +290,16 @@ class Generation:
     """
 
     def __init__(self, engine, messages, tools, parameters: Dict[str, Any], stops: List[str],
-                 template_kwargs: Optional[Dict[str, Any]] = None):
+                 template_kwargs: Optional[Dict[str, Any]] = None, owner: Optional[str] = None):
         self.engine, self.messages, self.tools = engine, messages, tools
         self.template_kwargs = template_kwargs or {}
         extra = dict(chat_template_kwargs=self.template_kwargs) if self.template_kwargs else {}
         self.max_new_tokens = parameters.get("max_new_tokens", 0)
         self.cancel = threading.Event()
-        self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, **extra, **parameters)
-        self.parser = OutputParser(parse_tools=bool(tools))
+        self.settled: Dict[str, Any] = {}  # the engine puts the limit in force here, the room of the context included
+        self.tokens: Iterator[str] = engine(messages, tools=tools, cancel=self.cancel, settled=self.settled,
+                                            prefix_owner=owner, **extra, **parameters)
+        self.parser = OutputParser(tools)
         self.stopper = _StopMatcher(stops)
         self.raw: List[str] = []
         self.lock = threading.Lock()
@@ -322,25 +334,30 @@ class Generation:
         self.usage = self._usage()
         if self.tool_calls:
             self.finish_reason = "tool_calls"
-        elif (not self.stopper.stopped and self.max_new_tokens > 0
-              and self.usage["completion_tokens"] >= self.max_new_tokens):
+        elif not self.stopper.stopped and 0 < self._limit() <= self.usage["completion_tokens"]:
             self.finish_reason = "length"
         else:
             self.finish_reason = "stop"
         return events
 
+    def _limit(self) -> int:
+        return self.settled.get("max_new_tokens", self.max_new_tokens)
+
+    def prompt_tokens(self) -> int:
+        if getattr(self.engine, "tokenizer", None) is None:
+            return 0
+        try:
+            return count_prompt(self.engine, self.messages, self.tools, self.template_kwargs)
+        except Exception:  # usage is informative; never fail a reply over it
+            return 0
+
     def _usage(self) -> Dict[str, int]:
-        prompt = completion = 0
+        prompt, completion = self.prompt_tokens(), 0
         tokenizer = getattr(self.engine, "tokenizer", None)
         if tokenizer is not None:
             try:
                 completion = len(tokenizer.encode("".join(self.raw), add_special_tokens=False))
-                text = tokenizer.apply_chat_template(
-                    self.messages, tools=self.tools, chat_template=getattr(self.engine, "chat_template", None),
-                    add_generation_prompt=True, tokenize=False, **self.template_kwargs,
-                )
-                prompt = len(tokenizer.encode(text, add_special_tokens=False))
-            except Exception:  # usage is informative; never fail a reply over it
+            except Exception:
                 pass
         return dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion)
 
@@ -367,8 +384,9 @@ def _tool_call_object(call: Dict[str, str]) -> Dict[str, Any]:
 def _engine_error(e: Exception) -> APIError:
     if isinstance(e, ModelBusy):
         return APIError(503, str(e), type="server_error", code="server_busy")
-    if isinstance(e, ValueError) and "exceeds the token limit" in str(e):
+    if isinstance(e, PromptTooLong):
         return APIError(400, str(e), code="context_length_exceeded", param="messages")
+    logger.error("Generation failed", exc_info=e)
     return APIError(500, f"Generation failed: {e}", type="server_error")
 
 
@@ -420,7 +438,7 @@ async def _chat_completions(request: Request):
                        param="model", code="model_not_found")
 
     derived = registry.derived(req.model) or {}
-    messages = _engine_messages(req.messages)
+    messages = _engine_messages(req.messages, req.model)
     if derived.get("system") and not any(m["role"] == "system" for m in messages):
         messages.insert(0, {"role": "system", "content": derived["system"]})
     tools = _select_tools(req)
@@ -438,18 +456,20 @@ async def _chat_completions(request: Request):
         raise APIError(503, str(e), type="server_error", code="model_unavailable")
     release = once(lambda: registry.release(lease))
     try:
-        return await _complete(req, lease, release, messages, tools, derived.get("parameters") or {})
+        return await _complete(req, lease, release, messages, tools, derived.get("parameters") or {},
+                               security.owner_of(request.headers))
     except BaseException:
         release()
         raise
 
 
-async def _complete(req: ChatCompletionRequest, lease, release, messages, tools, derived: Dict[str, Any]):
+async def _complete(req: ChatCompletionRequest, lease, release, messages, tools, derived: Dict[str, Any],
+                    owner: str):
     """
     Run the completion on the leased model. `release` runs exactly once: before a non-streaming or
     failed reply returns, or, for a stream, once the response is done with however it ends (#93).
     `derived` holds a derived model's Ollama parameters, which sit between the model's defaults
-    and the request's own values.
+    and the request's own values. `owner` stands for the client's API key (`prefix_owner` of the engine).
     """
     model, engine = lease.model, lease.engine
 
@@ -465,7 +485,7 @@ async def _complete(req: ChatCompletionRequest, lease, release, messages, tools,
         parameters["seed"] = req.seed
     stops = [req.stop] if isinstance(req.stop, str) else list(req.stop or derived.get("stop") or [])
 
-    generation = Generation(engine, messages, tools, parameters, stops, _template_kwargs(req))
+    generation = Generation(engine, messages, tools, parameters, stops, _template_kwargs(req), owner)
 
     def finish():
         try:

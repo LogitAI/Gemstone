@@ -34,7 +34,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: "3.15t"
 
       - name: Upgrade the lock
         id: lock

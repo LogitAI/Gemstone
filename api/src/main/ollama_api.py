@@ -15,6 +15,7 @@ returned as `message.tool_calls` and never executed. Model names resolve through
 from typing import Iterator, List, Optional
 import itertools
 import json
+import logging
 import threading
 import time
 
@@ -24,10 +25,14 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import registry as registry_module
+from . import security
 from .version import VERSION
 from .leases import LeasedStreamingResponse, acquire, once
-from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, UnsupportedModel, alias_key, format_parameters,
+from .tool_calls import read_call
+from .registry import (DERIVED_PARAMETERS, ModelBusy, ModelUnavailable, PromptTooLong, UnsupportedModel, alias_key, format_parameters,
                        in_catalogue, is_builtin_name, now_iso, parse_keep_alive)
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter()
@@ -96,12 +101,14 @@ class OutputParser:
     """
     Splits the engine's raw text stream into content, thinking and tool calls.
 
-    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) leaves
-    the `<think>` block in the content as the model wrote it.
+    `think=True` returns reasoning as `thinking`; `think=False` drops it; `think=None` (unset) lets the
+    template's default decide whether the model thinks, and any `<think>` block it writes is returned
+    as `thinking` too, as Ollama does (#270).
     """
 
-    def __init__(self, think: Optional[bool]):
-        self.think = think
+    def __init__(self, think: Optional[bool], tools: Optional[list] = None):
+        self.tools = tools
+        self.think = think is not False
         self.state = "content"
         self.buffer = ""
         self.strip_next = False
@@ -119,8 +126,6 @@ class OutputParser:
                     self.buffer = self.buffer[i + len(tag):]
                     if tag == THINK:
                         self.state = "think"
-                        if self.think is None:
-                            events.append(("content", THINK))
                     else:
                         self.state = "tool"
                     continue
@@ -135,10 +140,7 @@ class OutputParser:
                     self._thinking(events, self.buffer[:i])
                     self.buffer = self.buffer[i + len(end):]
                     self.state = "content"
-                    if self.think is None:
-                        events.append(("content", THINK_END))
-                    else:
-                        self.strip_next = True
+                    self.strip_next = True
                     continue
                 keep = _held_suffix(self.buffer, (THINK_END,))
                 self._thinking(events, self.buffer[:len(self.buffer) - keep])
@@ -173,24 +175,14 @@ class OutputParser:
     def _thinking(self, events, text):
         if not text:
             return
-        if self.think is None:
-            events.append(("content", text))
-        elif self.think:
+        if self.think:
             events.append(("thinking", text))
 
-    @staticmethod
-    def _tool_call(raw: str) -> tuple:
-        try:
-            call = json.loads(raw)
-            name = call["name"]
-            arguments = call.get("arguments", {})
-            if isinstance(arguments, str):
-                arguments = json.loads(arguments)
-            if not isinstance(name, str) or not isinstance(arguments, dict):
-                raise ValueError
-        except (ValueError, KeyError, TypeError):
+    def _tool_call(self, raw: str) -> tuple:
+        call = read_call(raw, self.tools)
+        if call is None:
             return ("content", TOOL + raw + TOOL_END)  # not a valid call: leave it as text
-        return ("tool_call", {"function": {"name": name, "arguments": arguments}})
+        return ("tool_call", {"function": {"name": call[0], "arguments": call[1]}})
 
 
 class StopFilter:
@@ -236,7 +228,7 @@ def _engine_kwargs(options) -> tuple:
     return kwargs, list(stop)
 
 
-def _count_tokens(engine, text: str) -> Optional[int]:
+def _count_tokens_sync(engine, text: str) -> Optional[int]:
     tokenizer = getattr(engine, "tokenizer", None)
     if tokenizer is None:
         return None
@@ -246,12 +238,16 @@ def _count_tokens(engine, text: str) -> Optional[int]:
         return None
 
 
+async def _count_tokens(engine, text: str) -> Optional[int]:
+    return await run_in_threadpool(_count_tokens_sync, engine, text)
+
+
 def _template_kwargs(think: Optional[bool]) -> dict:
     """ `think` -> the chat template's `enable_thinking` (Qwen3 and others); unset leaves the template's default. """
     return {} if think is None else {"chat_template_kwargs": {"enable_thinking": think}}
 
 
-def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[int]:
+def _prompt_tokens_sync(engine, messages, tools, template_kwargs=None) -> Optional[int]:
     tokenizer = getattr(engine, "tokenizer", None)
     if tokenizer is None:
         return None
@@ -261,18 +257,30 @@ def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[in
             add_generation_prompt=True, tokenize=False, **(template_kwargs or {}))
     except Exception:
         return None
-    return _count_tokens(engine, prompt)
+    return _count_tokens_sync(engine, prompt)
 
 
-def _clean_messages(messages) -> list:
-    """ Keep what the chat template understands; images are not supported and dropped. """
+async def _prompt_tokens(engine, messages, tools, template_kwargs=None) -> Optional[int]:
+    return await run_in_threadpool(_prompt_tokens_sync, engine, messages, tools, template_kwargs)
+
+
+def _refuse_images(images, model: str) -> None:
+    if images:
+        raise _BadRequest(f"the model '{model}' reads text only here, so it cannot take images")
+
+
+def _clean_messages(messages, model: str) -> list:
+    """ The messages as the chat template takes them. Whether earlier `thinking` is read is the template's choice. """
     if not isinstance(messages, list):
         raise _BadRequest("messages must be a list")
     clean = []
     for m in messages:
         if not isinstance(m, dict) or not isinstance(m.get("role"), str):
             raise _BadRequest("each message needs a role")
+        _refuse_images(m.get("images"), model)
         out = {"role": m["role"], "content": m.get("content") or ""}
+        if isinstance(m.get("thinking"), str) and m["thinking"]:
+            out["reasoning_content"] = m["thinking"]
         if m.get("tool_calls"):
             out["tool_calls"] = m["tool_calls"]
         if m.get("tool_name"):
@@ -281,21 +289,41 @@ def _clean_messages(messages) -> list:
     return clean
 
 
-def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release) -> Iterator[tuple]:
+def _drop_oldest(engine, messages: list, tools, template_kwargs=None) -> list:
+    """
+    What a client asks for with `truncate: true`: the oldest messages go until the prompt fits. System messages and
+    the last message stay, as in Ollama, so what is left can still be too long.
+    """
+    context = getattr(engine, "context_length", None)
+    if not context:
+        return messages
+    kept = messages
+    for start in range(len(messages)):
+        kept = [m for m in messages[:start] if m["role"] == "system"] + messages[start:]
+        tokens = _prompt_tokens_sync(engine, kept, tools, template_kwargs)
+        if tokens is None or tokens < context:
+            break
+    return kept
+
+
+def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release, truncate=False, owner=None) -> Iterator[tuple]:
     """
     Run one generation on the leased engine. Yields ("content" | "thinking" | "tool_call", value)
     events, then ("done", stats). Releases the lease when it ends or is closed.
     """
     engine = lease.engine
-    parser = OutputParser(think)
+    parser = OutputParser(think, tools)
     stop_filter = StopFilter(stops)
     raw = []
     first_token = None
     chunks = None
     try:
         template = _template_kwargs(think)
-        prompt_eval_count = _prompt_tokens(engine, messages, tools, template.get("chat_template_kwargs"))
-        chunks = engine(messages, tools=tools or None, cancel=cancel, **template, **kwargs)
+        if truncate:
+            messages = _drop_oldest(engine, messages, tools, template.get("chat_template_kwargs"))
+        settled = {}  # the engine puts the limit in force here, the room of the context included
+        prompt_eval_count = _prompt_tokens_sync(engine, messages, tools, template.get("chat_template_kwargs"))
+        chunks = engine(messages, tools=tools or None, cancel=cancel, settled=settled, prefix_owner=owner, **template, **kwargs)
         for chunk in chunks:
             if first_token is None:
                 first_token = time.perf_counter()
@@ -310,8 +338,8 @@ def _generate(lease, messages, tools, kwargs, stops, think, cancel, started, rel
         yield from parser.flush()
         chunks.close()
         end = time.perf_counter()
-        eval_count = _count_tokens(engine, "".join(raw))
-        max_new = kwargs.get("max_new_tokens", 0)
+        eval_count = _count_tokens_sync(engine, "".join(raw))
+        max_new = settled.get("max_new_tokens", kwargs.get("max_new_tokens", 0))
         reason = "length" if (not stop_filter.hit and eval_count is not None and 0 < max_new <= eval_count) else "stop"
         first = first_token or end
         stats = dict(
@@ -364,7 +392,7 @@ async def _stream(items: Iterator[dict], close):
             await run_in_threadpool(close)
 
 
-async def _run(body: dict, messages: list, tools, render, finish):
+async def _run(request: Request, body: dict, messages: list, tools, render, finish):
     """ Shared by /api/chat and /api/generate. `render` maps an event to a stream line. """
     started = time.perf_counter()
     name = _model_of(body)
@@ -394,24 +422,26 @@ async def _run(body: dict, messages: list, tools, render, finish):
     lease = await acquire(reg, hf_id, keep_alive, in_catalogue(name))
     cancel = threading.Event()
     release = once(lambda: reg.release(lease))
-    events = _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release)
+    events = _generate(lease, messages, tools, kwargs, stops, think, cancel, started, release,
+                       truncate=body.get("truncate") is True, owner=security.owner_of(request.headers))
 
     if body.get("stream", True) is False:
         try:
             collected = await run_in_threadpool(list, events)
-        except ModelBusy:
-            raise  # 503: the model stayed busy past the queue timeout (the generator released the lease)
+        except (ModelBusy, PromptTooLong):
+            raise  # 503: the model stayed busy past the queue timeout; 400: too long (the generator released the lease)
         except Exception as e:
+            logger.error("Generation failed", exc_info=e)
             return _error(500, str(e))
         return JSONResponse(render(name, collected, stream=False))
 
     # The first step runs before the response starts, so a request that waited past the queue
-    # timeout is still an HTTP 503 (the generator released the lease when it failed).
+    # timeout is still an HTTP 503, and a prompt that is too long a 400 (the generator released the lease).
     end = object()
     failure = None
     try:
         first = await run_in_threadpool(next, events, end)
-    except ModelBusy:
+    except (ModelBusy, PromptTooLong):
         raise
     except Exception as e:  # reported on the stream, as before
         first, failure = end, e
@@ -425,6 +455,7 @@ async def _run(body: dict, messages: list, tools, render, finish):
                 if line is not None:
                     yield line
         except Exception as e:
+            logger.error("Generation failed", exc_info=e)
             yield {"error": str(e)}
         finally:
             events.close()
@@ -515,11 +546,11 @@ def _handle(fn):
 async def chat(request: Request):
     """ Ollama chat: messages in, an assistant message (content, thinking, tool_calls) out. """
     body = await _body(request)
-    messages = _clean_messages(body.get("messages") or [])
+    messages = _clean_messages(body.get("messages") or [], _model_of(body))
     tools = body.get("tools") or None
     if tools is not None and not isinstance(tools, list):
         raise _BadRequest("tools must be a list")
-    return await _run(body, messages, tools, _chat_render, _chat_finish)
+    return await _run(request, body, messages, tools, _chat_render, _chat_finish)
 
 
 @router.post("/api/generate")
@@ -529,13 +560,14 @@ async def generate(request: Request):
     body = await _body(request)
     if body.get("raw"):
         raise _BadRequest("raw mode is not supported: prompts always go through the chat template")
+    _refuse_images(body.get("images"), _model_of(body))
     prompt = body.get("prompt") or ""
     messages = []
     if prompt:
         if body.get("system"):
             messages.append({"role": "system", "content": body["system"]})
         messages.append({"role": "user", "content": prompt})
-    return await _run(body, messages, None, _generate_render, _generate_finish)
+    return await _run(request, body, messages, None, _generate_render, _generate_finish)
 
 
 def _tag(name: str, info, modified_at: Optional[str] = None, parent: str = "") -> dict:
@@ -604,10 +636,16 @@ async def ps():
     models = []
     for entry in _registry().loaded():
         info = entry["info"]
+        details = info.details() if info else {}
+        if entry.get("quantization"):
+            details["quantization_level"] = entry["quantization"].upper()
+        if entry.get("speculation", "off") != "off":
+            details["speculation"] = entry["speculation"]
+        on_gpu = entry.get("device", "cpu").split(":")[0] in ("cuda", "mps")
         models.append(dict(
             name=entry["hf_id"], model=entry["hf_id"], size=entry["size"],
-            digest=info.digest if info else "", details=info.details() if info else {},
-            expires_at=entry["expires_at"], size_vram=0,
+            digest=info.digest if info else "", details=details,
+            expires_at=entry["expires_at"], size_vram=entry["size"] if on_gpu else 0,
         ))
     return {"models": models}
 
@@ -621,6 +659,19 @@ def _download_steps(store, hf_id: str) -> Iterator[dict]:
     return steps(hf_id)
 
 
+@router.get("/api/pull")
+@_handle
+async def pull_plan(request: Request):
+    """ What `POST /api/pull` of `?model=` would download, and the room for it. Gemstone's own, not Ollama's. """
+    hf_id = _registry().resolve(request.query_params.get("model", ""))
+    try:
+        return await run_in_threadpool(_registry().store.pull_plan, hf_id)
+    except (LookupError, UnsupportedModel):
+        raise
+    except Exception as e:
+        raise ModelUnavailable.from_error(hf_id, e) from e
+
+
 @router.post("/api/pull")
 @_handle
 async def pull(request: Request):
@@ -632,6 +683,7 @@ async def pull(request: Request):
     if body.get("stream", True) is False:
         try:
             await run_in_threadpool(store.download, hf_id)
+            await run_in_threadpool(_registry().unload_targets_of, hf_id)
         except UnsupportedModel as e:
             return _error(400, str(e))
         except LookupError as e:
@@ -644,6 +696,7 @@ async def pull(request: Request):
         yield {"status": "pulling manifest"}
         try:
             yield from _download_steps(store, hf_id)
+            _registry().unload_targets_of(hf_id)
         except (LookupError, UnsupportedModel) as e:
             yield {"error": str(e)}
             return
@@ -797,7 +850,10 @@ async def _embed(body: dict, inputs: List[str]) -> tuple:
         if embed is None:
             raise _NotImplemented(f"model '{name}' cannot produce embeddings")
         vectors = await run_in_threadpool(embed, inputs, truncate) if inputs else []
-        count = sum(_count_tokens(lease.engine, text) or 0 for text in inputs)
+        count = 0
+        for text in inputs:
+            c = await _count_tokens(lease.engine, text)
+            count += c or 0
     finally:
         reg.release(lease)
     return vectors, count, lease.load_duration

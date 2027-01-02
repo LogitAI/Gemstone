@@ -1,5 +1,7 @@
 # Reusing the prefix KV across turns
 
+The public routes reuse a prefix too since #358, on the exclusive path and bit for bit: SPEC S1.12.
+
 Design note for #211, which replaces #37. Status: `implemented` (per-session `DynamicCache` reuse on S1.4 WebSocket chats; continuous-batching `allow_block_sharing` kept off on S1.12).
 
 ## The problem
@@ -152,6 +154,7 @@ implemented per session on the stateful WebSocket chat path (SPEC S1.4, where ea
   common prefix is shorter and accuracy is preserved.
 - Session KV caches are freed on session close or TTL expiry (S1.3), on model unload or eviction
   (S1.14), and from the least recently used session first when total session KV memory exceeds
-  `GEMSTONE_MAX_SESSION_KV_MEMORY` (default `512MB`).
+  `GEMSTONE_MAX_SESSION_KV_MEMORY` (default `512MB`). The session just used keeps its cache; if that is
+  larger than the limit alone, it is cut to the first tokens that fit.
 - The OpenAI- and Ollama-compatible server APIs (S1.10, S1.15) and continuous batching (S1.12)
   keep `allow_block_sharing=False` unchanged.
