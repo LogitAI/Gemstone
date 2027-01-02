@@ -21,10 +21,10 @@ answer waits for all 11,692 tokens again: 97 s on a Mac mini M1 (120 tokens/s).
 
 | | |
 |---|---|
-| file, E4B, float32 | 645 MB for 5,632 tokens, so about 1 GB for Claude Code's 8,704 (calculated) |
-| writing | 0.9 to 1.0 s, once for each new beginning: a new version of the client, or another set of tools |
-| reading | 0.5 to 0.7 s |
-| first text of the first answer after a start | 5.3 and 5.1 s instead of 45.7 s, the same answer |
+| file, E4B, float32 | 226 MB for 5,632 tokens, so about 0.33 GB for Claude Code's 8,704 (calculated) |
+| writing | 0.5 s, once for each new beginning: a new version of the client, or another set of tools |
+| reading | 0.2 s |
+| first text of the first answer after a start | 4.3 and 4.2 s instead of 45.7 s, the same answer |
 
 Measured on a Mac mini M1 on 2027-01-02, 4 threads, torchnative 0.1.0b13, before the compiled graphs were there, one run without the file and
 two with it. (A second run without it took 82 s beside other work and does not count.)
