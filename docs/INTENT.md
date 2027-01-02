@@ -79,6 +79,10 @@ Decided by the maintainer on 2027-01-02, on the prompt reuse of the server (`SPE
 > (Add a technique like a radix tree to Gemstone's default KV caching. But I am against calling it by the grand name
 > radix attention.)
 
+Decided by the owner on 2027-01-02, on keeping the beginning of a prompt on disk (`SPEC.md` S1.12): Gemstone may do it, for the
+instructions and tools only and never for what the user typed, on a server that only this computer can reach; not on one open to the
+network or on phones; readable by the user only, deleted after 30 unused days, with a switch and a way to delete the files.
+
 So what was read of the prompts is kept as a tree, on by default, and it keeps its plain name: prompt reuse.
 
 ### G6: Tool-using assistant

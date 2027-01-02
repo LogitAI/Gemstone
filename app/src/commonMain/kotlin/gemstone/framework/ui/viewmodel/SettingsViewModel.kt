@@ -3,6 +3,10 @@ package gemstone.framework.ui.viewmodel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import gemstone.framework.network.ChatTransports
+import gemstone.framework.network.InAppChatTransport
+import gemstone.framework.network.KeptPrompts
+import gemstone.framework.network.http.ModelsApi
 import gemstone.framework.network.http.serverSettings
 import gemstone.framework.ui.compose.theme.AppColorSet.Companion.ColorSet
 import gemstone.framework.ui.compose.theme.ThemeMode
@@ -23,12 +27,31 @@ object SettingsViewModel {
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** What the server keeps of prompts on its disk (SPEC S1.12), or null: nothing to show. */
+    var keptPrompts by mutableStateOf<KeptPrompts?>(null)
+        private set
+    private val modelsApi = ModelsApi()
+
+    /** Keeps them from now on, or not, which deletes what is there. Applies at once. */
+    fun keepPrompts(on: Boolean) = askPrompts { modelsApi.keepPrompts(on) }
+
+    fun deletePrompts() = askPrompts { modelsApi.deletePrompts() }
+
+    private fun askPrompts(request: suspend () -> Result<KeptPrompts?>) {
+        ChatViewModel.runBlocking {
+            request().onSuccess { keptPrompts = it }.onFailure { error = it.message }
+        }
+    }
+
     fun open() {
         addressInput = serverSettings.addressText
         apiKeyInput = if (serverSettings.keySetAtLaunch) "" else serverSettings.apiKey.orEmpty()
         themeInput = themeSettings.mode
         colorSetInput = themeSettings.colorSet
         error = null
+        keptPrompts = null
+        // Nothing of it with the engine in the app; a server that does not answer shows nothing here either
+        if (ChatTransports.active !is InAppChatTransport) ChatViewModel.runBlocking { keptPrompts = modelsApi.keptPrompts().getOrNull() }
         dialogOpen = true
     }
 
