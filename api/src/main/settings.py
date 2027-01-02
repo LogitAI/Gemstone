@@ -122,10 +122,44 @@ def prompt_disk() -> int:
     """
     The most bytes of fixed beginnings of prompts on disk (GEMSTONE_PROMPT_DISK, SPEC S1.12; 0 keeps none). Default 1 GB for a
     server that only this computer can reach, and nothing for one open to the network or on a phone (owner, 2027-01-02).
+    What was turned off in the app stays off.
     """
     from .registry import on_phone
     from .security import reached_from_here_only
+    if os.path.exists(_prompts_off()):
+        return 0
     return _memory_setting("GEMSTONE_PROMPT_DISK", 1_000_000_000 if reached_from_here_only() and not on_phone() else 0)
+
+
+def _prompts_off() -> str:
+    from .registry import prompts_dir
+    return os.path.join(prompts_dir(), "off")  # an empty file: the switch in the app is off
+
+
+def prompt_disk_state() -> dict:
+    """ For the app: whether the beginnings of prompts are kept on disk, whether its switch can turn that on, and their size. """
+    from .prompt_disk import files_in
+    from .registry import prompts_dir
+    off = os.path.exists(_prompts_off())
+    on = prompt_disk() > 0
+    size = sum(size for path, size, _ in files_in(prompts_dir(), deep=True) if path != _prompts_off())
+    return {"on": on, "available": on or off, "bytes": size}
+
+
+def keep_prompts(on: bool) -> None:
+    """ The switch in the app. Off deletes what is there. """
+    from .prompt_disk import delete_all
+    from .registry import prompts_dir
+    if on:
+        try:
+            os.unlink(_prompts_off())
+        except FileNotFoundError:
+            pass
+        return
+    os.makedirs(prompts_dir(), mode=0o700, exist_ok=True)
+    with open(_prompts_off(), "w"):
+        pass
+    delete_all(prompts_dir())
 
 
 class SessionKVCache:

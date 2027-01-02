@@ -27,6 +27,7 @@ def start(tmp_path, monkeypatch):
     monkeypatch.setattr(engine_module, "PART", PART)
     monkeypatch.setattr(prompt_disk, "LEAVE_FREE", 0)
     monkeypatch.setenv("GEMSTONE_PROMPT_DISK", "100 MB")
+    monkeypatch.setattr(registry, "prompts_dir", lambda hf_id=None: str(tmp_path / "prompts"))
     model = small_llama(tmp_path / "model")
 
     def begin(folder=model, **more):
@@ -158,11 +159,18 @@ def test_files_nobody_used_for_thirty_days_are_deleted_at_a_start(start):
         for seed in (2, 3):
             ask(engine, words(engine, 120, first), words(engine, 20, seed))
     old, new = files(start)
-    (start.folder / "writing-abc").write_bytes(b"cut off")
+    cut, busy = start.folder / "writing-abc", start.folder / "writing-now"
+    for one in (cut, busy):
+        one.write_bytes(b"cut off")
+    os.utime(cut, (time.time() - 7200,) * 2)
+    other = start.folder.parent / "two" / "old.kv"  # of a model nobody loads any more
+    other.parent.mkdir()
+    other.write_bytes(b"x")
+    os.utime(other, (time.time() - 31 * 24 * 3600,) * 2)
     os.utime(old, (time.time() - 31 * 24 * 3600,) * 2)
     os.utime(new, (time.time() - 29 * 24 * 3600,) * 2)
     start()
-    assert files(start) == [new]
+    assert files(start) == sorted([new, busy]) and not other.exists()
 
 
 def test_the_limit_holds_for_all_models_and_the_longest_unused_goes_first(start, monkeypatch):
@@ -177,11 +185,11 @@ def test_the_limit_holds_for_all_models_and_the_longest_unused_goes_first(start,
     os.utime(other, (time.time() - 50,) * 2)
     os.utime(one, (time.time() - 100,) * 2)
     size = two.stat().st_size
-    engine._prefixes.disk.limit = 2 * size + 1000
+    engine._prefixes.disk.limit = lambda: 2 * size + 1000
     for seed in (2, 3):
         ask(engine, words(engine, 120, 21), words(engine, 20, seed))
     assert one not in files(start) and two in files(start) and len(files(start)) == 2 and other.exists()
-    engine._prefixes.disk.limit = size - 1
+    engine._prefixes.disk.limit = lambda: size - 1
     for seed in (2, 3):
         ask(engine, words(engine, 120, 31), words(engine, 20, seed))
     assert two in files(start) and len(files(start)) == 2  # one that is too large is not written and pushes nothing out
@@ -208,7 +216,37 @@ def test_a_model_with_a_sliding_window_answers_the_same(needs_gemma4, start, tmp
     assert ask(start(folder=folder), system, question) == warm
 
 
-def test_it_is_on_only_where_nobody_else_reaches_the_server(monkeypatch):
+def test_the_app_turns_it_off_and_on_while_a_model_is_loaded(start, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.src.main import server
+
+    client = TestClient(server.app, base_url="http://127.0.0.1")
+    engine = start()
+    system = words(engine, 120, 1)
+    questions = iter(words(engine, 20, seed) for seed in range(2, 20))
+    for _ in range(2):
+        ask(engine, system, next(questions))
+    file, = files(start)
+    assert client.get("/api/prompts").json() == {"on": True, "available": True, "bytes": file.stat().st_size}
+    assert client.delete("/api/prompts").json() == {"on": True, "available": True, "bytes": 0}
+    ask(engine, system, next(questions))
+    assert len(files(start)) == 1  # it is still on, and the same instructions are written again
+
+    assert client.put("/api/prompts", json={"on": False}).json() == {"on": False, "available": True, "bytes": 0}
+    ask(engine, system, next(questions))
+    ask(start(), system, next(questions))
+    assert not files(start)
+    assert client.put("/api/prompts", json={"on": True}).json() == {"on": True, "available": True, "bytes": 0}
+    ask(engine, system, next(questions))
+    assert len(files(start)) == 1
+
+    monkeypatch.setenv("GEMSTONE_PROMPT_DISK", "0")
+    with client:  # a start with 0 deletes what is there
+        assert client.get("/api/prompts").json() == {"on": False, "available": False, "bytes": 0}
+
+
+def test_it_is_on_only_where_nobody_else_reaches_the_server(monkeypatch, tmp_path):
+    monkeypatch.setattr(registry, "prompts_dir", lambda hf_id=None: str(tmp_path))
     monkeypatch.delenv("GEMSTONE_PROMPT_DISK", raising=False)
     monkeypatch.delenv("GEMSTONE_BOUND_HOST", raising=False)
     assert settings.prompt_disk() == 0  # it is not known where the server listens

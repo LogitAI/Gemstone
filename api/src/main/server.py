@@ -1,6 +1,7 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import RedirectResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 import anyio
 import uvicorn
@@ -11,7 +12,8 @@ import threading
 import json
 import os
 
-from .settings import STATIC_DIR, WEBPACK_DIR, Session, configure_logging
+from .prompt_disk import delete_all
+from .settings import STATIC_DIR, WEBPACK_DIR, Session, configure_logging, keep_prompts, prompt_disk, prompt_disk_state
 from . import registry as registry_module
 from .leases import acquire
 from .registry import DEFAULT_KEEP_ALIVE, ModelBusy, ModelUnavailable, in_catalogue
@@ -29,6 +31,8 @@ log = logging.getLogger("gemstone.server")
 @contextlib.asynccontextmanager
 async def lifespan(_app):
     """ On shutdown close every loaded engine (stops the batching loops, frees the memory). """
+    if os.environ.get("GEMSTONE_PROMPT_DISK", "").strip() and not prompt_disk():
+        await run_in_threadpool(delete_all, registry_module.prompts_dir())  # turned off: nothing stays (SPEC S1.12)
     yield
     log.info("Shutting down: unloading models")
     try:
@@ -100,6 +104,30 @@ def models():
 def offers():
     """ The models the app proposes for a download, with what they need and whether this machine has it (SPEC S2.5). """
     return registry_module.registry.offers()
+
+
+@app.get("/api/prompts")
+def kept_prompts():
+    """ Whether the fixed beginnings of prompts are kept on disk, and how much there is (SPEC S1.12). """
+    return prompt_disk_state()
+
+
+class KeepPrompts(BaseModel):
+    on: bool
+
+
+@app.put("/api/prompts")
+def switch_kept_prompts(switch: KeepPrompts):
+    """ Keep them or not. Off deletes what is there. """
+    keep_prompts(switch.on)
+    return prompt_disk_state()
+
+
+@app.delete("/api/prompts")
+def delete_kept_prompts():
+    """ Delete what is there. """
+    delete_all(registry_module.prompts_dir())
+    return prompt_disk_state()
 
 
 @app.post("/api/models/{model_id:path}/sessions/")  # `path`: a Hugging Face id contains a "/"

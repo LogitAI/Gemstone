@@ -48,18 +48,24 @@ class Beginnings:
 class PromptDisk:
     """
     The files of one model. `identity`: what the keys and values depend on beside the tokens (the weights, their
-    format, the versions). `limit`: the most bytes of all files together; the longest unused go first.
+    format, the versions). `limit` says the most bytes of all files together, 0 while the files are turned off; the
+    longest unused go first. At a start the files of every model that nobody used are deleted.
     """
 
-    def __init__(self, folder: str, limit: int, identity: str):
+    def __init__(self, folder: str, limit: Callable[[], int], identity: str):
         self.folder, self.limit, self.identity = folder, limit, identity
-        for path, _, used in self._files():
-            if time.time() - used > UNUSED or not path.endswith(".kv"):  # the rest of a write that was cut off
+        for path, _, used in files_in(os.path.dirname(folder), deep=True):
+            # An hour: another server may be writing it. Older, it is the rest of a write that was cut off.
+            if _is_ours(path) and time.time() - used > (UNUSED if path.endswith(".kv") else 3600.0):
                 _delete(path)
+
+    @property
+    def on(self) -> bool:
+        return self.limit() > 0
 
     def find(self, owner: str, compiled: bool, token_ids: List[int], part: int, more_than: int) -> Optional[str]:
         """ The file with the longest beginning of `token_ids`, if it has more than `more_than` parts. """
-        names = {os.path.basename(path): path for path, _, _ in self._files()}
+        names = {os.path.basename(path): path for path, _, _ in files_in(self.folder)} if self.on else {}
         found = None
         if names:
             for count, name in self._names(owner, compiled, token_ids, part):
@@ -110,7 +116,7 @@ class PromptDisk:
             _delete(temporary)
 
     def _may_take(self, size: int) -> bool:
-        return size <= self.limit and shutil.disk_usage(self.folder).free - size >= LEAVE_FREE
+        return size <= self.limit() and shutil.disk_usage(self.folder).free - size >= LEAVE_FREE
 
     def _names(self, owner: str, compiled: bool, token_ids: List[int], part: int) -> Iterator[Tuple[int, str]]:
         sha = _digest(json.dumps([FORMAT, self.identity, owner, compiled, part]), [])
@@ -118,15 +124,13 @@ class PromptDisk:
             sha.update(_bytes(token_ids[(count - 1) * part:count * part]))
             yield count, sha.hexdigest() + ".kv"
 
-    def _files(self) -> List[Tuple[str, int, float]]:
-        return files_in(self.folder)
-
     def _make_room(self, but: str) -> None:
         # All models together: the folders lie beside each other.
-        files = sorted((one for one in files_in(os.path.dirname(self.folder), deep=True) if one[0] != but), key=lambda one: one[2])
+        files = sorted((one for one in files_in(os.path.dirname(self.folder), deep=True) if _is_ours(one[0]) and one[0] != but),
+                       key=lambda one: one[2])
         total = os.path.getsize(but) + sum(size for _, size, _ in files)
         for path, size, _ in files:
-            if total <= self.limit:
+            if total <= self.limit():
                 break
             _delete(path)
             total -= size
@@ -155,9 +159,14 @@ def delete_all(folder: str) -> int:
     """ Delete every kept beginning below `folder`. Returns the bytes that are free again. """
     freed = 0
     for path, size, _ in files_in(folder, deep=True):
-        if os.path.basename(path).endswith(".kv") or os.path.basename(path).startswith("writing-"):
+        if _is_ours(path):
             freed += size if _delete(path) else 0
     return freed
+
+
+def _is_ours(path: str) -> bool:
+    name = os.path.basename(path)
+    return name.endswith(".kv") or name.startswith("writing-")
 
 
 def _bytes(token_ids) -> bytes:

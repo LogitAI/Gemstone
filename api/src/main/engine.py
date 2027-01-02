@@ -248,8 +248,8 @@ class Engine:
         self._prefixes = PrefixCaches(prefix_kv_memory())
         self._beginnings = Beginnings()
         self._fixed: Dict[str, List[int]] = {}
-        if prompts_dir is not None and prompt_disk() and self._prefixes.on and str(device) == "cpu":
-            self._prefixes.disk = PromptDisk(prompts_dir, prompt_disk(), _identity(model_id, self.model, quantization))
+        if prompts_dir is not None and self._prefixes.on and str(device) == "cpu":
+            self._prefixes.disk = PromptDisk(prompts_dir, prompt_disk, _identity(model_id, self.model, quantization))
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -354,7 +354,7 @@ class Engine:
 
         def piece(index):
             with self._gate.exclusive(None):
-                return prefixes.piece(owner, token_ids, compiled, index) if prefixes.disk is disk else None
+                return prefixes.piece(owner, token_ids, compiled, index) if prefixes.disk is disk and disk.on else None
 
         def write():
             try:
@@ -496,7 +496,8 @@ class Engine:
             settled["max_new_tokens"] = max_new_tokens
 
         fixed = 0  # how much of the prompt may be written to disk
-        if prefix_owner is not None and self._prefixes.disk is not None and prompt_length > PART and session_kv is None:
+        disk = self._prefixes.disk
+        if prefix_owner is not None and disk is not None and disk.on and prompt_length > PART and session_kv is None:
             length = self._fixed_beginning(messages, tools, chat_template_kwargs or {}, input_ids) // PART * PART
             question = next((one for one in messages if one.get("role") not in ("system", "developer")), None)
             if length and self._beginnings.twice(prefix_owner, input_ids[:length], json.dumps(question, sort_keys=True, default=str)):
