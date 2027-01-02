@@ -73,6 +73,14 @@ The README says the API is *planned to become OpenAI-like*; it is now `partial` 
 The rationale, the engine proposal and
 the risks are recorded in [`serving/engine.md`](serving/engine.md).
 
+Decided by the maintainer on 2027-01-02, on the prompt reuse of the server (`SPEC.md` S1.12):
+
+> "젬스톤의 기본 KV 캐싱에 라딕스같은 기법을 추가해. 근데 라딕스 어텐션이라는 거창한 이름으로 부르는건 반대야."
+> (Add a technique like a radix tree to Gemstone's default KV caching. But I am against calling it by the grand name
+> radix attention.)
+
+So what was read of the prompts is kept as a tree, on by default, and it keeps its plain name: prompt reuse.
+
 ### G6: Tool-using assistant
 
 The README's API reference shows a conversation in which the assistant calls a `get_weather` tool

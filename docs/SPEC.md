@@ -539,15 +539,21 @@ Implemented (#63), `api/src/main/engine.py`:
 request. An answer never depends on earlier requests; the time it takes may.
 
 - On the exclusive path a prompt of more than 512 tokens is read in parts of 512, whether or not
-  an earlier one is there, and the KV cache stays in the engine afterwards (`api/src/main/prefix_cache.py`).
+  an earlier one is there, and its keys and values stay in the engine afterwards (`api/src/main/prefix_cache.py`).
   The next request whose tokens begin the same goes on from the end of the last part that is equal.
+- **The parts are a tree** (maintainer, 2027-01-02, INTENT G5). A node is one part: its 512 tokens and the keys and values of every
+  layer for them. Conversations with the same instructions have those nodes in common, once in memory, and branch
+  where they differ. A request takes nothing away: two can go on from the same beginning, also at the same time.
+- A conversation that only goes on stays in its whole cache, and its nodes are pieces of that, so nothing is copied
+  for it. When another prompt branches off, the pieces that leave the cache are copied out and those it needs are
+  copied in. The copies hold the same bits.
   Every part is computed with the same tokens together as from an empty cache, so the answer is the
   same bit for bit. The tokens of an answer were computed one by one, so they are read again.
 - Only tokens are compared: serving does not know which harness sent them. Clients need no setting.
 - **Only between requests with the same API key** (its SHA-256 is compared, the key is not kept).
   Otherwise a client could tell from the time what another one had sent. Requests without a key
   share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
-- The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
+- A cache that no longer has every token in every layer (a sliding window that dropped some) cannot be taken apart and is not kept. A prompt of
   which nothing may be kept, and that cannot move to the batch, is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
   PyTorch, or no room as in the next point).
 - **Before the graphs are there**, a model with a sliding window (Gemma 4) reads a prompt longer than the window into the
@@ -555,21 +561,36 @@ request. An answer never depends on earlier requests; the time it takes may.
   talk again. It takes more memory (E4B: 1.3 instead of 0.4 GB at 11,700 tokens), so only where the prompt's keys and
   values fit `GEMSTONE_PREFIX_KV_MEMORY` and 1 GB stays free beside them (this number: agent proposal, not confirmed). The graphs go
   on from it when they come, with the same bits.
-- An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
-  them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
-  nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
-- On a phone: one cache, at most 256 MB, none while less than 1 GB is available (this number: agent proposal,
+- The only limit is the memory: `GEMSTONE_PREFIX_KV_MEMORY` bytes for all trees of an engine; default an eighth of the
+  machine's memory, at most 2 GB. The ends of the branches make room, the one used longest ago first, and never one that a request
+  is using. So a prompt larger than the limit keeps its beginning. 0 keeps nothing. `GEMSTONE_PREFIX_CACHES`, which counted whole
+  caches, no longer counts anything; its 0 still turns the reuse off. Unloading the model frees everything.
+- On a phone: at most 256 MB, nothing while less than 1 GB is available (this number: agent proposal,
   not confirmed), and all are dropped when the system reports low memory, also while a model answers.
 - A client that leaves while its prompt is read stops it at the end of the part.
-- Not covered: a request that goes to the batch because another one is there, a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
+- Not covered: a request that goes to the batch because another one is there (how many tokens of a prompt a batch reads together
+  depends on who else is in it, so whole parts cannot be promised there and `allow_block_sharing` stays off), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
 - Reading in parts can change the last bits, and so an answer, against versions before this one.
   Measured on a Mac mini (M1, 4 threads, torchnative after 0.1.0b12, Qwen3-0.6B in `q8_0`, compiled): 24 tokens'
   logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
   longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
   talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
+- The tree against the whole caches before it, measured on the same Mac (2027-01-02, Gemma 4 E4B for mobile, compiled, torchnative 0.1.0b13,
+  instructions of 3,000 tokens, greedy; time to the first text, one run each). All 13 answers were the same.
+
+  | | before | with the tree |
+  |---|---|---|
+  | one talk, first question | 27.5 s | 27.1 s |
+  | the same talk, questions 2, 3, 4 (each about 400 new tokens) | 7.0, 7.1, 6.2 s | 6.8, 6.6, 6.2 s |
+  | three talks in turn, first questions | 27.3, 8.7, 7.8 s | 29.7, 8.3, 7.8 s |
+  | three talks in turn, second questions | 8.1, 8.7, 8.2 s | 4.1, 1.0, 4.1 s |
+  | kept after one talk, after three | 557, 419 MB | 557, 653 MB |
+
+  Before, only one of the three talks was held, so each question read everything after the instructions again. For the
+  third questions the version before was disturbed by other work (12 to 14 s); with the tree they took 0.8 to 1.1 s.
 
 Tests: `api/tests/test_alone_first.py` (a second request during the prompt, in the middle of the answer and at the same time);
-`api/tests/test_prefix_cache.py` (bits, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
+`api/tests/test_prefix_cache.py` (bits, branches, requests at once, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; a request in a batch attends to its own keys only; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run

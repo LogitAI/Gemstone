@@ -26,7 +26,7 @@ import threading
 import time
 
 from .batch_attention import attend_to_own_keys, forget
-from .kv_cache import cache_argument, cache_memory_bytes, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
+from .kv_cache import cache_argument, cache_memory_bytes, empty_static, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, SPARE, PrefixCaches, new_cache, parts
 from .reply_marks import ReplyMarks
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
@@ -240,8 +240,8 @@ class Engine:
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
-        from .settings import prefix_caches, prefix_kv_memory
-        self._prefixes = PrefixCaches(prefix_kv_memory(), prefix_caches())
+        from .settings import prefix_kv_memory
+        self._prefixes = PrefixCaches(prefix_kv_memory())
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -587,10 +587,13 @@ class Engine:
             keeps = (in_parts and prefix_owner is not None and self._prefixes.on and self._reads_in_parts()
                      and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
             in_parts = in_parts and (keeps or batch_params is not None)
-            held, compiled = 0, model is not self.model
+            held, compiled, taken = 0, model is not self.model, None
             if in_parts:
                 if keeps:
-                    past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
+                    past_kv, held = self._prefixes.take(
+                        prefix_owner, input_ids, compiled,
+                        lambda length: empty_static(model, prompt_length + max_new_tokens, length) if compiled else new_cache(model))
+                    taken = past_kv
                 if not compiled:
                     past_kv = generation_kwargs[cache_argument()] = past_kv if past_kv is not None else new_cache(model)
             if model is not self.model:
@@ -644,7 +647,7 @@ class Engine:
                         else:
                             result = model.generate(**generation_kwargs)
                         if keeps:
-                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache)
+                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache, taken)
                         if result is None:  # cancelled or given up between two parts of the prompt
                             streamer.end()
                             return
@@ -665,6 +668,7 @@ class Engine:
                             from .settings import Session
                             Session.enforce_kv_budget(session_kv)
                 except BaseException as e:  # re-raised in the consumer
+                    self._prefixes.drop(taken)
                     if session_kv is not None:
                         session_kv.clear()
                     failure.append(e)
