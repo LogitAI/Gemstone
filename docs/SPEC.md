@@ -581,6 +581,8 @@ request. An answer never depends on earlier requests; the time it takes may.
     What nobody used for 30 days is deleted when a model loads, and a model's files with the model.
   - A file is found by a SHA-256 over the tokens, the client's key, the model's files, the type, the quantisation and the versions. One that does not
     fit is not found; a damaged one is deleted and the prompt read as without it. The bits and the answer are the same.
+  - Measured (Mac mini M1, Gemma 4 E4B, 5,632 tokens of instructions): first text after a start in 5.1 to 5.3 s instead of 45.7 s, the same
+    answer; a file of 645 MB, written in 1 s.
   - `GET /api/prompts` says `on`, `available` (whether the switch can turn it on) and `bytes`; `PUT` with `{"on": false}` turns it off, also for the next
     starts, and deletes the files; `DELETE` only deletes them. The app has both in its settings (S2.7).
 - Not covered: a request that goes to the batch because another one is there (how many tokens of a prompt a batch reads together

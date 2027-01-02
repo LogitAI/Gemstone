@@ -21,10 +21,13 @@ answer waits for all 11,692 tokens again: 97 s on a Mac mini M1 (120 tokens/s).
 
 | | |
 |---|---|
-| first answer after a start | about 70 s less of the 97 (estimate: 8,704 tokens, 17 whole parts of 512) |
-| file, E4B, float32 | about 1 GB (calculated) |
-| writing | once for each new beginning: a new version of the client, or another set of tools |
-| reading the file | not measured |
+| file, E4B, float32 | 645 MB for 5,632 tokens, so about 1 GB for Claude Code's 8,704 (calculated) |
+| writing | 0.9 to 1.0 s, once for each new beginning: a new version of the client, or another set of tools |
+| reading | 0.5 to 0.7 s |
+| first text of the first answer after a start | 5.3 and 5.1 s instead of 45.7 s, the same answer |
+
+Measured on a Mac mini M1 on 2027-01-02, 4 threads, torchnative 0.1.0b13, before the compiled graphs were there, one run without the file and
+two with it. (A second run without it took 82 s beside other work and does not count.)
 
 Every position of a sliding-window layer is written too, as the tree in memory has it, so a talk that goes on from the file is like
 one that goes on in memory. (The last 511 tokens would be enough there and a third of the size, but such nodes could not be branched from.)
