@@ -17,6 +17,22 @@ def _recipes() -> dict[str, dict]:
     return {p.stem: tomllib.loads(p.read_text()) for p in sorted(RECIPES.glob("*.toml"))}
 
 
+def _dependencies() -> dict[str, str]:
+    """ The packages of the python { } block with their versions, "" where none is named. """
+    gradle = (ROOT / "app" / "build.gradle.kts").read_text()
+    python_block = gradle[gradle.index("python {"):gradle.index("defaultConfig {")]
+    return {name: version for name, _, version in
+            (found.partition("==") for found in re.findall(r'implementation\("([^"]+)"\)', python_block))}
+
+
+def test_every_package_of_the_app_has_the_version_of_the_lock_file():
+    # regex 2027.1.1 came out on a New Year's Day and stopped the build: it calls a function Android 24 has not.
+    locked = {p["name"]: p["version"] for p in tomllib.loads((ROOT / "uv.lock").read_text())["package"]}
+    dependencies = _dependencies()
+    assert "regex" in dependencies and "transformers" in dependencies
+    assert dependencies == {name: locked[name] for name in dependencies}
+
+
 def test_the_build_hands_the_recipe_directory_to_jit():
     gradle = (ROOT / "app" / "build.gradle.kts").read_text()
     assert re.search(r'localRecipes\s*\{\s*add\("src/androidMain/pythonRecipes"\)\s*\}', gradle)
@@ -36,9 +52,7 @@ def test_every_recipe_names_only_existing_patches_and_every_patch_is_used():
 
 
 def test_every_recipe_is_for_a_dependency_of_the_android_build_and_is_listed_in_the_readme():
-    gradle = (ROOT / "app" / "build.gradle.kts").read_text()
-    python_block = gradle[gradle.index("python {"):]
-    dependencies = set(re.findall(r'implementation\("([^"]+)"\)', python_block))
+    dependencies = _dependencies()
     readme = (RECIPES / "README.md").read_text()
     for name in _recipes():
         assert name in dependencies, f"{name} is not a dependency of the python {{ }} block"
