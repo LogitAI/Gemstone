@@ -118,6 +118,16 @@ def prefix_kv_memory() -> int:
     return _memory_setting("GEMSTONE_PREFIX_KV_MEMORY", min(most, (device_memory() or 8_000_000_000) // 8))
 
 
+def prompt_disk() -> int:
+    """
+    The most bytes of fixed beginnings of prompts on disk (GEMSTONE_PROMPT_DISK, SPEC S1.12; 0 keeps none). Default 1 GB for a
+    server that only this computer can reach, and nothing for one open to the network or on a phone (owner, 2027-01-02).
+    """
+    from .registry import on_phone
+    from .security import reached_from_here_only
+    return _memory_setting("GEMSTONE_PROMPT_DISK", 1_000_000_000 if reached_from_here_only() and not on_phone() else 0)
+
+
 class SessionKVCache:
     """
     One session's KV cache (`past_key_values`, growing or preallocated) and the token sequence it covers (SPEC S1.4, #211).

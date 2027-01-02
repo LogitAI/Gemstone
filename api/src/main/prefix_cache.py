@@ -15,6 +15,7 @@ cache get memory of their own.
 """
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+import os
 import threading
 
 from .kv_cache import append_parts, cache_length, cache_memory_bytes, can_rewind, has_room, part_bytes, part_of, rewind, shorten
@@ -68,8 +69,9 @@ class PrefixCaches:
     trees together; the ends of the branches that were not used for the longest time make room.
     """
 
-    def __init__(self, budget: int):
+    def __init__(self, budget: int, disk=None):
         self.budget = budget
+        self.disk = disk  # a `PromptDisk`, or None
         self._lock = threading.RLock()
         self._clock = 0
         self._roots: Dict[tuple, _Node] = {}
@@ -86,6 +88,8 @@ class PrefixCaches:
         `drop` has to follow. `new` makes an empty cache with room for so many tokens.
         """
         with self._lock:
+            if self.disk is not None:
+                self._from_disk(owner, token_ids, compiled)
             path = self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)
             if not path:
                 return None, 0
@@ -141,6 +145,28 @@ class PrefixCaches:
                 path.append(node)
             self._settle(whole, path)
             self._make_room()
+
+    def _from_disk(self, owner: str, token_ids: List[int], compiled: bool) -> None:
+        """ The nodes of a longer beginning than the tree has, from its file. `take` puts them into a cache. """
+        found = self.disk.find(owner, compiled, token_ids[:-1], PART, len(self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)))
+        kept = self.disk.read(found) if found is not None and os.path.getsize(found) <= self.budget else None
+        if not kept:
+            return
+        node = self._roots.setdefault((owner, compiled), _Node())
+        for index, own in enumerate(kept):
+            ids = tuple(token_ids[index * PART:(index + 1) * PART])
+            if ids not in node.children:
+                size = sum(tensor.numel() * tensor.element_size() for of in own if of is not None for tensor in of)
+                node.children[ids] = _Node(index, ids, node, own=own, memory_bytes=size)
+            node = node.children[ids]
+
+    def piece(self, owner: str, token_ids: List[int], compiled: bool, index: int) -> Optional[list]:
+        """ The keys and values of one part, copied, or None when the tree has it no more. """
+        with self._lock:
+            path = self._path(self._roots.get((owner, compiled)), token_ids, (index + 1) * PART)
+            if len(path) <= index:
+                return None
+            return [None if of is None else tuple(tensor.detach().clone() for tensor in of) for of in path[index].part]
 
     def drop(self, cache) -> None:
         """ Forget what lies in a cache that `take` gave, after a failure. """

@@ -25,6 +25,7 @@ def main(argv):
         sys.exit(str(e))
     config = security.resolve_server_config(argv)
     security.warn_if_open(config.host)
+    security.note_bind(config.host)
     run_uvicorn(
         server_object, host=config.host, port=config.port, reload=config.reload,
         ws_ping_interval=300, ws_ping_timeout=300, ws_per_message_deflate=False

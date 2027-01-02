@@ -778,6 +778,31 @@ def graphs_dir(models_dir: Optional[str] = None) -> str:
     return os.path.join(models_dir, "gemstone", "graphs")
 
 
+def prompts_dir(hf_id: Optional[str] = None) -> str:
+    """ Where the fixed beginnings of prompts are kept (SPEC S1.12), of one model or of all. """
+    folder = os.path.join(os.path.dirname(graphs_dir()), "prompts")
+    return folder if hf_id is None else os.path.join(folder, re.sub(r"[^\w.-]+", "--", hf_id))
+
+
+def weights_identity(hf_id: str) -> list:
+    """ The files of a model in the local cache or in a folder: a name that holds their hash, or size and time of change. """
+    from huggingface_hub import try_to_load_from_cache
+
+    folder = hf_id
+    if not os.path.isdir(folder):
+        config = try_to_load_from_cache(hf_id, "config.json")
+        if not isinstance(config, str):
+            return [hf_id]
+        folder = os.path.dirname(config)
+    found = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if name.endswith((".safetensors", ".json", ".jinja", ".gguf")) and os.path.isfile(path):
+            stat = os.stat(path)
+            found.append([name, os.path.basename(os.path.realpath(path)), stat.st_size, stat.st_mtime_ns])
+    return [hf_id, found]
+
+
 def load_engine(hf_id: str):
     """
     Load a model from the local cache only; /api/pull (or a first use of a catalogue model) is how
@@ -786,6 +811,7 @@ def load_engine(hf_id: str):
     from . import engine, settings
     cls = model_class_for(hf_id)
     return engine.Engine(hf_id, context_length=cls.context_length or None, local_files_only=True, graphs_dir=graphs_dir(),
+                         prompts_dir=prompts_dir(hf_id),
                          **{**assistant_options(hf_id, HFStore(), settings.speculation()),
                             **settings.engine_options(cls.engine_options)})
 
@@ -1259,6 +1285,8 @@ class Registry:
         """ Unload `hf_id` if resident (after its generations) and remove it from the store. """
         self.unload(hf_id)
         self.unload_targets_of(hf_id)
+        from .prompt_disk import delete_all
+        delete_all(prompts_dir(hf_id))
         return self.store.delete(hf_id)
 
     def unload_targets_of(self, assistant: str) -> None:

@@ -196,6 +196,7 @@ if __name__ == '__main__':
     import sys
     config = security.resolve_server_config(["run", "server", *sys.argv[1:]])
     security.warn_if_open(config.host)
+    security.note_bind(config.host)
     uvicorn.run(
         "server:app", host=config.host, port=config.port, reload=config.reload,
         ws_ping_interval=300, ws_ping_timeout=300, ws_per_message_deflate=False
