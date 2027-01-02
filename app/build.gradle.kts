@@ -94,6 +94,10 @@ val syncGemstoneEngine by tasks.registering(Sync::class) {
 tasks.matching { it.name.startsWith("buildPython") || it.name.startsWith("typedpythonCheck") }.configureEach {
     dependsOn(syncGemstoneEngine)
 }
+// typedpythonCheck reads declared dependencies but no libDirs, and gemstone_ondevice imports the engine.
+dependencies {
+    "typedpythonStubs"(files(layout.buildDirectory.dir("generated/gemstoneEngine")))
+}
 
 
 kotlin {
