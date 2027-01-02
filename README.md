@@ -58,7 +58,7 @@ uv sync --python 3.15t --extra torch   # or --extra torchnative (not both)
 ```
 
 Both run on free-threaded CPython 3.15t. torch 2.15 ships 3.15t wheels for Linux, macOS arm64 and Windows;
-torchnative (0.1.0b12 or newer) for Linux x86_64 / aarch64 and macOS arm64, so on Windows use `--extra torch`. `psutil`, `safetensors`, `tokenizers` and `hf-xet` have no free-threaded wheels
+torchnative (0.1.0b13 or newer) for Linux x86_64 / aarch64 and macOS arm64, so on Windows use `--extra torch`. `psutil`, `safetensors`, `tokenizers` and `hf-xet` have no free-threaded wheels
 yet, so `uv sync` builds them from source and needs a C compiler and Rust ([#178](https://github.com/LogitAI/Gemstone/issues/178)). On macOS, set this for the
 sync so the Rust extensions link against the interpreter at load time:
 
@@ -93,6 +93,10 @@ available. When `GEMSTONE_API_KEY` is set on the server, send it as the key: `OP
 OpenAI SDKs, `ANTHROPIC_AUTH_TOKEN=<key>` for Claude Code, or an `Authorization: Bearer <key>` header for other clients (if your Ollama client cannot send
 a header, use it on a loopback server without a key). `think: false` (Ollama) and `reasoning_effort: "none"`
 (OpenAI) switch Qwen3's reasoning off.
+
+Claude Code needs a larger model than `qwen3`: `--model google/gemma-4-E4B-it-qat-mobile-transformers` repaired a small
+file with two bugs by itself, slowly (9 minutes on a Mac mini M1). Its first answer waits until the long prompt is read.
+`claude --tools "Bash,Read,Edit,Write"` leaves the other tools out, and with them almost half of the prompt.
 
 **3. Run a native client**
 
@@ -166,7 +170,7 @@ that tracks it. Python tests (a real model included) and the Kotlin network-laye
 | Area | State |
 |---|---|
 | Streaming chat, reasoning display, tool calling | ✅ Implemented |
-| One transformers engine, continuous batching, paged KV cache (CPU) | ✅ Implemented on PyTorch and on torchnative (CPU, 0.1.0b12 or newer); mps not yet verified by a CI run |
+| One transformers engine, continuous batching, paged KV cache (CPU) | ✅ Implemented on PyTorch and on torchnative (CPU, 0.1.0b13 or newer); mps not yet verified by a CI run |
 | Several resident models, eviction, `keep_alive` | ✅ Implemented |
 | OpenAI-compatible API (`/v1`, tool calls passed through) | 🟡 Partial: no `n` > 1, logprobs or embeddings |
 | Ollama-compatible API (chat, generate, tags, show, pull, delete, ps, copy, create, embed) | 🟡 Partial: `push` returns 501; no Modelfile, template or blobs |

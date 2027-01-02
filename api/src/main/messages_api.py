@@ -1,5 +1,5 @@
 """
-Anthropic-compatible API (SPEC S1.19): `POST /v1/messages`, so that Claude Code and other clients of that API can use
+Anthropic-compatible API (SPEC S1.19): `POST /v1/messages` and `/v1/messages/count_tokens`, so that Claude Code and other clients of that API can use
 a local model. The subset is Ollama's: text, tools, `tool_use` and `tool_result` blocks, thinking, streaming events.
 
 Like the other public routes it is serving only: no prompt, no tool and no change of ours, and no tool is ever run
@@ -8,6 +8,7 @@ here. What a block cannot be turned into for the model is refused with its reaso
 from typing import Any, Dict, List, Optional, Tuple, Union
 import asyncio
 import json
+import logging
 import uuid
 
 import anyio
@@ -19,8 +20,10 @@ from starlette.concurrency import run_in_threadpool
 from . import registry as registry_module
 from . import security
 from .leases import LeasedStreamingResponse, acquire, once
-from .openai_api import SAMPLING_PARAMETERS, Generation, _model_defaults
+from .openai_api import SAMPLING_PARAMETERS, Generation, _model_defaults, count_prompt
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter(prefix="/v1")
@@ -56,6 +59,10 @@ class MessagesRequest(Schema):
     top_k: Optional[int] = None
     stop_sequences: Optional[List[str]] = None
     stream: bool = False
+
+
+class CountRequest(MessagesRequest):
+    max_tokens: int = 1  # a count has none
 
 
 # --- request ------------------------------------------------------------------------------------
@@ -177,6 +184,7 @@ def _error(e: Exception) -> MessagesError:
         return MessagesError(400, f"prompt is too long: {e.prompt_tokens} tokens > {most} maximum")
     if isinstance(e, ModelBusy):
         return MessagesError(503, str(e))
+    logger.error("Generation failed", exc_info=e)
     return MessagesError(500, f"Generation failed: {e}")
 
 
@@ -246,13 +254,30 @@ async def messages(request: Request):
         return e.response()
 
 
-async def _messages(request: Request):
+@router.post("/messages/count_tokens")
+async def count_tokens(request: Request):
+    """ The `input_tokens` that the same request to `/v1/messages` has. Nothing is generated. """
+    try:
+        req, prompt, tools, _, release, lease = await _read(request, CountRequest)
+        try:
+            return dict(input_tokens=await run_in_threadpool(count_prompt, lease.engine, prompt, tools, _template_kwargs(req)))
+        except Exception as e:
+            raise _error(e)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(release)
+    except MessagesError as e:
+        return e.response()
+
+
+async def _read(request: Request, schema):
+    """ A request checked and turned into a prompt, and its model held: the caller must call `release`. """
     try:
         body = await request.json()
     except ValueError:
         raise MessagesError(400, "The request body is not valid JSON.")
     try:
-        req = MessagesRequest.model_validate(body)
+        req = schema.model_validate(body)
     except ValidationError as e:
         first = e.errors()[0]
         raise MessagesError(400, f"{'.'.join(map(str, first['loc']))}: {first['msg']}")
@@ -274,14 +299,19 @@ async def _messages(request: Request):
         prompt.insert(0, dict(role="system", content=derived["system"]))
 
     try:
-        lease = await acquire(registry, hf_id, keep_alive, in_catalogue(req.model))
+        # a count must not start a download of some gigabytes
+        lease = await acquire(registry, hf_id, keep_alive, schema is MessagesRequest and in_catalogue(req.model))
     except LookupError:
         raise MessagesError(404, f"The model '{req.model}' does not exist locally; pull it first.")
     except ModelUnavailable as e:  # offline or a failed download. Clients repeat a 503 for minutes and hide its reason
         raise MessagesError(404, str(e))
     except ModelBusy as e:
         raise MessagesError(503, str(e))
-    release = once(lambda: registry.release(lease))
+    return req, prompt, tools, derived, once(lambda: registry.release(lease)), lease
+
+
+async def _messages(request: Request):
+    req, prompt, tools, derived, release, lease = await _read(request, MessagesRequest)
     try:
         options = derived.get("parameters") or {}
         parameters = _model_defaults(lease.model)

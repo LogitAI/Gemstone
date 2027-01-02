@@ -11,6 +11,7 @@ Reasoning between `<think>` and `</think>` is removed from `content` and returne
 """
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 import json
+import logging
 import threading
 import time
 import uuid
@@ -26,6 +27,8 @@ from . import security
 from .leases import LeasedStreamingResponse, acquire, once
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
 from .tool_calls import read_call
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter(prefix="/v1")
@@ -271,6 +274,15 @@ class _StopMatcher:
 
 # --- generation ---------------------------------------------------------------------------------
 
+def count_prompt(engine, messages, tools, template_kwargs: Dict[str, Any]) -> int:
+    """ The tokens that `engine` reads for a request. """
+    text = engine.tokenizer.apply_chat_template(
+        messages, tools=tools, chat_template=getattr(engine, "chat_template", None),
+        add_generation_prompt=True, tokenize=False, **template_kwargs,
+    )
+    return len(engine.tokenizer.encode(text, add_special_tokens=False))
+
+
 class Generation:
     """
     One engine generation, stepped from worker threads. `step` returns the next batch of events,
@@ -332,15 +344,10 @@ class Generation:
         return self.settled.get("max_new_tokens", self.max_new_tokens)
 
     def prompt_tokens(self) -> int:
-        tokenizer = getattr(self.engine, "tokenizer", None)
-        if tokenizer is None:
+        if getattr(self.engine, "tokenizer", None) is None:
             return 0
         try:
-            text = tokenizer.apply_chat_template(
-                self.messages, tools=self.tools, chat_template=getattr(self.engine, "chat_template", None),
-                add_generation_prompt=True, tokenize=False, **self.template_kwargs,
-            )
-            return len(tokenizer.encode(text, add_special_tokens=False))
+            return count_prompt(self.engine, self.messages, self.tools, self.template_kwargs)
         except Exception:  # usage is informative; never fail a reply over it
             return 0
 
@@ -379,6 +386,7 @@ def _engine_error(e: Exception) -> APIError:
         return APIError(503, str(e), type="server_error", code="server_busy")
     if isinstance(e, PromptTooLong):
         return APIError(400, str(e), code="context_length_exceeded", param="messages")
+    logger.error("Generation failed", exc_info=e)
     return APIError(500, f"Generation failed: {e}", type="server_error")
 
 

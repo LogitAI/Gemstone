@@ -58,7 +58,7 @@ uv sync --python 3.15t --extra torch   # 또는 --extra torchnative (둘 다는 
 ```
 
 둘 다 free-threaded CPython 3.15t 에서 돕니다. torch 2.15 는 Linux, macOS arm64, Windows 용 3.15t wheel 을,
-torchnative(0.1.0b12 이상)는 Linux x86_64 / aarch64 와 macOS arm64 용을 제공하므로 Windows 에서는 `--extra torch` 를 쓰세요. `psutil`, `safetensors`, `tokenizers`, `hf-xet` 에 free-threaded wheel 이
+torchnative(0.1.0b13 이상)는 Linux x86_64 / aarch64 와 macOS arm64 용을 제공하므로 Windows 에서는 `--extra torch` 를 쓰세요. `psutil`, `safetensors`, `tokenizers`, `hf-xet` 에 free-threaded wheel 이
 아직 없어 `uv sync` 가 소스에서 빌드하므로 C 컴파일러와 Rust 가 필요합니다([#178](https://github.com/LogitAI/Gemstone/issues/178)). macOS 에서는 Rust 확장이 로드 시점에 인터프리터와
 링크되도록 이 sync 에 다음을 지정하세요.
 
@@ -92,6 +92,10 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:23100 ANTHROPIC_AUTH_TOKEN=x claude --model 
 `GEMSTONE_API_KEY` 를 설정했다면 그 값을 키로 보내세요. OpenAI SDK 는 `OPENAI_API_KEY=<key>`, Claude Code 는 `ANTHROPIC_AUTH_TOKEN=<key>`, 다른 클라이언트는
 `Authorization: Bearer <key>` 헤더입니다(헤더를 보낼 수 없는 Ollama 클라이언트는 키 없는 loopback 서버에서 쓰세요).
 `think: false`(Ollama), `reasoning_effort: "none"`(OpenAI)은 Qwen3 의 추론을 끕니다.
+
+Claude Code 에는 `qwen3` 보다 큰 모델이 필요합니다. `--model google/gemma-4-E4B-it-qat-mobile-transformers` 는 버그가 둘 있는 작은
+파일을 스스로 고쳤지만 느립니다(Mac mini M1 에서 9분). 첫 답은 긴 프롬프트를 다 읽은 뒤에 나옵니다.
+`claude --tools "Bash,Read,Edit,Write"` 로 켜면 나머지 도구가 빠져 프롬프트가 거의 절반으로 줄어듭니다.
 
 **3. 네이티브 클라이언트 실행**
 
@@ -166,7 +170,7 @@ Gemstone 은 초기 단계의, 동작하는 프로토타입입니다. 각 행에
 | 영역 | 상태 |
 |---|---|
 | 스트리밍 채팅, 추론 표시, 도구 호출 | ✅ 구현 |
-| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b12 이상)에서 구현, mps 는 아직 CI 로 검증되지 않음 |
+| transformers 단일 엔진, 연속 배칭, 페이지드 KV 캐시 (CPU) | ✅ PyTorch 와 torchnative(CPU, 0.1.0b13 이상)에서 구현, mps 는 아직 CI 로 검증되지 않음 |
 | 여러 모델 상주, 축출, `keep_alive` | ✅ 구현 |
 | OpenAI 호환 API (`/v1`, 도구 호출은 클라이언트로 전달) | 🟡 부분: `n` > 1, logprobs, embeddings 없음 |
 | Ollama 호환 API (chat, generate, tags, show, pull, delete, ps, copy, create, embed) | 🟡 부분: `push` 는 501, Modelfile · template · blobs 없음 |

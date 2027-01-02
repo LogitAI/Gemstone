@@ -13,7 +13,7 @@ against earlier `develop` builds.
 ### In 1.1.0
 
 - **One serving engine** for every model, built on transformers, on upstream PyTorch or on
-  [torchnative](https://github.com/thisisthepy/torchnative) (0.1.0b12 or newer) on free-threaded
+  [torchnative](https://github.com/thisisthepy/torchnative) (0.1.0b13 or newer) on free-threaded
   Python 3.15t with the GIL off: streaming chat, continuous batching, a paged KV cache, q8_0 weights on
   torchnative, several resident models with keep-alive, and tool calling.
 - **OpenAI- and Ollama-compatible APIs** next to the app's own WebSocket chat, with an optional API key
@@ -39,6 +39,8 @@ Cross-device sync ([#167](https://github.com/LogitAI/Gemstone/issues/167)) and a
   ([#358](https://github.com/LogitAI/Gemstone/issues/358)). The two ways round differently, so also a greedy or a
   seeded answer may go on with other words when somebody else asks at the same time. What was sent never changes, and an
   answer never depends on earlier requests.
+- **Several requests at once are answered faster**, as each reads its own keys only and nothing is copied together for a
+  step ([#365](https://github.com/LogitAI/Gemstone/issues/365)).
 - **Long prompts are read in parts of 512 tokens**, so that the next request of the same client can go on from
   them. An answer can differ once from the one the version before gave.
 

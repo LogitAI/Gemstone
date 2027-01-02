@@ -98,16 +98,17 @@ def only_accepted_kv(target, assistant):
     token at the end, and all of them once a sliding-window layer is full. The reply stays right, as the
     target checks every token, but the drafts start from words that were taken back.
 
-    Only calls of this thread are changed: the compile in the background drafts with the same `assistant`.
+    Only calls of this thread are changed: the compile in the background drafts with the same `assistant`. torch
+    enters a hook before it notes that the hook takes `kwargs`, so a call of that thread can come without them.
     """
     whole, own = {}, threading.get_ident()
 
-    def remember(module, args, kwargs, outputs):
+    def remember(module, args, kwargs, outputs=None):
         if threading.get_ident() != own:
             return
         whole.update(outputs.shared_kv_states)
 
-    def cut(module, args, kwargs):
+    def cut(module, args, kwargs=None):
         if threading.get_ident() != own:
             return
         # The drafter works at the position of the newest token, which the target has not read yet.

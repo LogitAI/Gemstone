@@ -15,6 +15,7 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 """
 from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
+import copy
 import inspect
 import itertools
 import logging
@@ -24,8 +25,10 @@ import random
 import threading
 import time
 
-from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
-from .prefix_cache import PART, PrefixCaches, new_cache, parts
+from .batch_attention import attend_to_own_keys, forget
+from .kv_cache import cache_argument, cache_memory_bytes, empty_static, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
+from .prefix_cache import PART, SPARE, PrefixCaches, new_cache, parts
+from .reply_marks import ReplyMarks
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
 
@@ -96,6 +99,7 @@ class _LockedTokenizer:
     def __init__(self, tokenizer: Any, lock: threading.Lock):
         object.__setattr__(self, "_tokenizer", tokenizer)
         object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "marks", ReplyMarks(tokenizer))
 
     def __call__(self, *args, **kwargs):
         with self._lock:
@@ -105,9 +109,11 @@ class _LockedTokenizer:
         with self._lock:
             return self._tokenizer.encode(*args, **kwargs)
 
-    def decode(self, *args, **kwargs):
+    def decode(self, tokens, *args, skip_special_tokens=False, **kwargs):
         with self._lock:
-            return self._tokenizer.decode(*args, **kwargs)
+            if skip_special_tokens and self.marks.by_id:
+                return self.marks.decode(self._tokenizer.decode, tokens)
+            return self._tokenizer.decode(tokens, *args, skip_special_tokens=skip_special_tokens, **kwargs)
 
     def apply_chat_template(self, *args, **kwargs):
         with self._lock:
@@ -143,6 +149,8 @@ class Engine:
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
+    _compiled_assistant = None  # what it was compiled for: the drafter, with hooks of its own
+    _position_bytes: Optional[int] = None  # the keys and values of one token, asked for at the first long prompt
     _in_parts: Optional[bool] = None  # whether long prompts are read in parts (S1.12); asked for at the first one
 
     def __init__(
@@ -238,8 +246,8 @@ class Engine:
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
-        from .settings import prefix_caches, prefix_kv_memory
-        self._prefixes = PrefixCaches(prefix_kv_memory(), prefix_caches())
+        from .settings import prefix_kv_memory
+        self._prefixes = PrefixCaches(prefix_kv_memory())
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -266,7 +274,9 @@ class Engine:
         phases.mark("batching")
         if compiled and str(device) == "cpu":
             self._graphs_were_kept = graphs_dir is not None and os.path.isdir(graphs_dir) and bool(os.listdir(graphs_dir))
-            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._assistant_model, graphs_dir)
+            if self._assistant_model is not None:
+                self._compiled_assistant = _with_own_hooks(self._assistant_model)
+            self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._compiled_assistant, graphs_dir)
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -302,6 +312,19 @@ class Engine:
         if self._in_parts is None:
             self._in_parts = takes_static_cache(self.model)
         return self._in_parts
+
+    def _has_room_for_whole(self, length: int) -> bool:
+        """ Whether keys and values for each of `length` tokens fit the budget of kept prompts and the free memory. """
+        import torch
+        from .registry import available_memory
+
+        if self._position_bytes is None:  # one token through the model says it, for every architecture
+            cache = new_cache(self.model)
+            with torch.no_grad():
+                self.model(input_ids=torch.ones((1, 1), dtype=torch.long, device=self.model.device), use_cache=True, **{cache_argument(): cache})
+            self._position_bytes = cache_memory_bytes(cache)
+        need, available = length * self._position_bytes, available_memory()
+        return 0 < need <= self._prefixes.budget and (available is None or need + SPARE <= available)
 
     def _wait(self) -> Optional[float]:
         """ The longest a request waits for the model (None: without a limit). """
@@ -459,6 +482,9 @@ class Engine:
         self._wait_for_kept_graphs(cancel)
         # The compile rests while a request runs, a batched one too: they would share the cores.
         with fast.torchnative_compile["background"].busy() if fast is not None else nullcontext():
+            marks = getattr(self.tokenizer, "marks", None)
+            if marks is not None and marks.thinks_already(input_ids):
+                yield "<think>\n"
             yield from chunks
 
     def _wait_for_kept_graphs(self, cancel=None, most: float = 20.0) -> None:
@@ -550,8 +576,15 @@ class Engine:
             # the whole preallocated cache, which without a token limit has room for the full context.
             model, fast = self.model, self._compiled
             takes = not kwargs or self._compiled_drafts and set(kwargs) == {"assistant_model"}
-            if fast is not None and takes and fast.torchnative_compile["background"].ready:
+            # But the own model's growing cache drops what leaves a sliding window, and then each question of a long
+            # talk would read all of it again. The compiled one's keeps it, before its graphs are there as well.
+            if fast is not None and takes and (fast.torchnative_compile["background"].ready or (
+                    session_kv is None and prefix_owner is not None and prompt_length > PART and self._prefixes.on
+                    and self._reads_in_parts() and not stays_whole(model, prompt_length + max_new_tokens)
+                    and self._has_room_for_whole(prompt_length))):
                 model = fast
+                if "assistant_model" in kwargs:
+                    kwargs = {**kwargs, "assistant_model": self._compiled_assistant}
             past_kv = session_kv.prepare(self.model_id, input_ids) if session_kv is not None else None
             # Reading in parts costs a little, so only where a later request can go on from them, or where another one
             # may take the model over between two (what the batch serves keeps keys and values by position). What decides
@@ -560,10 +593,13 @@ class Engine:
             keeps = (in_parts and prefix_owner is not None and self._prefixes.on and self._reads_in_parts()
                      and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
             in_parts = in_parts and (keeps or batch_params is not None)
-            held, compiled = 0, model is not self.model
+            held, compiled, taken = 0, model is not self.model, None
             if in_parts:
                 if keeps:
-                    past_kv, held = self._prefixes.take(prefix_owner, input_ids, compiled)
+                    past_kv, held = self._prefixes.take(
+                        prefix_owner, input_ids, compiled,
+                        lambda length: empty_static(model, prompt_length + max_new_tokens, length) if compiled else new_cache(model))
+                    taken = past_kv
                 if not compiled:
                     past_kv = generation_kwargs[cache_argument()] = past_kv if past_kv is not None else new_cache(model)
             if model is not self.model:
@@ -617,7 +653,7 @@ class Engine:
                         else:
                             result = model.generate(**generation_kwargs)
                         if keeps:
-                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache)
+                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache, taken)
                         if result is None:  # cancelled or given up between two parts of the prompt
                             streamer.end()
                             return
@@ -638,6 +674,7 @@ class Engine:
                             from .settings import Session
                             Session.enforce_kv_budget(session_kv)
                 except BaseException as e:  # re-raised in the consumer
+                    self._prefixes.drop(taken)
                     if session_kv is not None:
                         session_kv.clear()
                     failure.append(e)
@@ -677,6 +714,19 @@ class Engine:
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted, turn)
 
 
+def _with_own_hooks(module):
+    """
+    `module` once more, on the same weights and submodules, whose hooks are its own. The compile in the background drafts
+    while requests do, and torchnative (0.1.0b13) hooks the drafter for that. torch enters a hook before it notes that the
+    hook takes `kwargs`, so a request in between got a `TypeError`.
+    """
+    twin = copy.copy(module)
+    for name, value in vars(twin).items():
+        if name.endswith(("_hooks", "_hooks_with_kwargs", "_hooks_always_called")) and isinstance(value, dict):
+            vars(twin)[name] = type(value)()
+    return twin
+
+
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
@@ -714,7 +764,9 @@ def _only_uncached_input(model):
     time and changes the reply. The last position says how long the whole sequence is, so what the cache
     does not hold is new. A forward that is right already is left alone.
     """
-    def trim(_, args, kwargs):
+    def trim(_, args, kwargs=None):
+        if kwargs is None:  # another thread's call, while torch has the hook but not yet that it takes `kwargs`
+            return None
         ids, positions = kwargs.get("input_ids"), kwargs.get("position_ids")
         cache = kwargs.get(cache_argument())
         if ids is None or cache is None or positions is None:
@@ -1224,6 +1276,8 @@ class _Batcher:
             )
             self.manager.logit_processor = _sampling_processors()
             self.manager.warmup()  # creates the batch processor and allocates the paged KV cache now
+            if attn_implementation == "sdpa_paged":
+                attend_to_own_keys(self._paged_cache(), model.config)
         except _BatchingUnavailable:
             raise
         except Exception as e:
@@ -1235,6 +1289,9 @@ class _Batcher:
         self._queues_lock = threading.Lock()
         self._dispatcher: Optional[threading.Thread] = None
         self.moving: Optional[_Turn] = None  # a request moves in, and the next one that comes sorts itself in
+
+    def _paged_cache(self):
+        return getattr(getattr(self.manager, "batch_processor", None), "cache", None)
 
     def fits(self, total_tokens: int) -> bool:
         """ Whether one request of this many tokens fits in the paged KV cache by itself. """
@@ -1271,6 +1328,7 @@ class _Batcher:
                 self._dispatcher.join()
                 self._dispatcher = None
         finally:
+            forget(self._paged_cache())
             self._set_attention(self._original)
 
     def _dispatch(self, manager):

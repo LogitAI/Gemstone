@@ -22,7 +22,7 @@ from api.tests.test_ollama_api import QWEN, FakeStore
 class FakeTokenizer:
     """ One token per whitespace-separated word, enough for usage and `length`. """
 
-    def apply_chat_template(self, messages, tools=None, chat_template=None, add_generation_prompt=True, tokenize=False):
+    def apply_chat_template(self, messages, tools=None, chat_template=None, add_generation_prompt=True, tokenize=False, **_):
         return " ".join(str(m.get("content") or "") for m in messages)
 
     def encode(self, text, add_special_tokens=False):

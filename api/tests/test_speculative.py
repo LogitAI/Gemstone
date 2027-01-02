@@ -59,7 +59,10 @@ def drafting_engine(request, engine, tmp_path_factory):
     engine._assistant_model = engine_module._load_assistant_model(
         name, 4, engine.model, engine.tokenizer, dict(local_files_only=not ALLOW_DOWNLOAD))
     engine.drafter_kind = request.param
+    # `run` watches the model itself; what torchnative compiled in the background answers past it (test_compiled.py).
+    compiled, engine._compiled = engine._compiled, None
     yield engine
+    engine._compiled = compiled
     engine._assistant_model = before
 
 
@@ -78,6 +81,7 @@ def run(engine, prompt, monkeypatch, draft, **kwargs):
     try:
         with monkeypatch.context() as patch:
             patch.setattr(engine, "_batcher", None)
+            patch.setattr(engine, "_compiled", None)  # else it answers from its graphs, once they are there
             patch.setattr(engine.model, "generate", recording)
             text = "".join(engine([{"role": "user", "content": prompt}], draft=draft,
                                   **{"max_new_tokens": 24, **kwargs}))
