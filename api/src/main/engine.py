@@ -149,6 +149,7 @@ class Engine:
 
     alone_first = True  # a request that finds the model free runs alone until another one comes (S1.12)
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
+    _prefixes = PrefixCaches(0)  # keeps nothing; `__init__` gives every engine its own (S1.12)
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
