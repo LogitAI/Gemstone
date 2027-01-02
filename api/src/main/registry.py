@@ -19,10 +19,13 @@ while a generation is running.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
+import ast
 import contextlib
+import functools
 import gc
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -337,11 +340,29 @@ def is_causal_lm(config: dict) -> bool:
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type:
         return False
+    return model_type in _causal_lm_types()
+
+
+@functools.lru_cache(maxsize=None)
+def _causal_lm_types() -> FrozenSet[str]:
+    """
+    The model types of transformers' `AutoModelForCausalLM`. Read from the file that has the table: importing it
+    brings in torch, seconds that the first list of models would wait for. Imported where the file cannot be read.
+    """
+    name = "MODEL_FOR_CAUSAL_LM_MAPPING_NAMES"
     try:
-        from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
-    except ImportError:
-        return False
-    return model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+        for root in importlib.util.find_spec("transformers").submodule_search_locations:
+            with open(os.path.join(root, "models", "auto", "modeling_auto.py"), encoding="utf-8") as f:
+                for node in ast.parse(f.read()).body:
+                    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name:
+                        return frozenset(key for key, _ in ast.literal_eval(node.value.args[0]))
+    except Exception:  # no source on this device, or the table is written in another way
+        pass
+    try:
+        from transformers.models.auto import modeling_auto
+        return frozenset(getattr(modeling_auto, name))
+    except (ImportError, AttributeError):
+        return frozenset()
 
 
 def is_complete(path: str) -> bool:

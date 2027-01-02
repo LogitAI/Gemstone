@@ -9,6 +9,8 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 import uuid
 from types import SimpleNamespace
 
@@ -89,6 +91,25 @@ NOT_CAUSAL = [{"architectures": ["BertForMaskedLM"], "model_type": "bert"},
 def test_causal_lm_repos_are_listed(hub, config):
     cached(hub, "someone/lm", config)
     assert [m.hf_id for m in HFStore().list()] == ["someone/lm"]
+
+
+def test_a_list_does_not_wait_for_torch(hub):
+    """ E4B's config.json has no `architectures`: the table of model types is read, not imported with all of torch. """
+    cached(hub, "someone/lm", {"model_type": "gemma4_text"})
+    code = ("import sys; from api.src.main.registry import HFStore; "
+            f"print([m.hf_id for m in HFStore({str(hub.cache)!r}).list()], 'torch' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert done.stdout.split("\n")[0] == "['someone/lm'] False", done.stderr
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_table_of_model_types_is_that_of_transformers(monkeypatch, readable):
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+    if not readable:
+        monkeypatch.setattr(registry_module.importlib.util, "find_spec", lambda name: None)
+    registry_module._causal_lm_types.cache_clear()
+    assert registry_module._causal_lm_types() == frozenset(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES)
+    registry_module._causal_lm_types.cache_clear()
 
 
 @pytest.mark.parametrize("config", NOT_CAUSAL)
