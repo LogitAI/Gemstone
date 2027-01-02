@@ -555,6 +555,10 @@ request. An answer never depends on earlier requests; the time it takes may.
   copied in. The copies hold the same bits.
   Every part is computed with the same tokens together as from an empty cache, so the answer is the
   same bit for bit. The tokens of an answer were computed one by one, so they are read again.
+- **A drafting request (S1.18) does the same**: it takes what an earlier request read, with or without a drafter, and leaves its
+  prompt for the next one. The parts hold the same bits either way. An autoregressive drafter with a cache of its own reads
+  the prompt itself each time; Gemma 4's own drafters have none. With a DFlash drafter the prompt is read whole and
+  not kept, as it drafts from what the target made of every token.
 - Only tokens are compared: serving does not know which harness sent them. Clients need no setting.
 - **Only between requests with the same API key** (its SHA-256 is compared, the key is not kept).
   Otherwise a client could tell from the time what another one had sent. Requests without a key

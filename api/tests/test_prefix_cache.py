@@ -15,7 +15,8 @@ from api.src.main.kv_cache import cache_length
 from api.src.main.prefix_cache import PrefixCaches
 
 from .conftest import capability_skip_reason
-from .test_gemma4_assistant import make_target, save_model
+from .test_gemma4_assistant import SHAPE, make_drafter, make_target, save_model
+from .test_dflash import drafter_folder, target_folder  # noqa: F401 (fixtures)
 
 PART = 16
 
@@ -30,11 +31,11 @@ def small_llama(folder):
         num_key_value_heads=1, max_position_embeddings=2048, initializer_range=0.5)), folder)
 
 
-def load(folder, monkeypatch, compiled=False):
+def load(folder, monkeypatch, compiled=False, **more):
     monkeypatch.setattr(prefix_cache, "PART", PART)
     monkeypatch.setattr(engine_module, "PART", PART)
     engine = engine_module.Engine(folder, dtype=torch.float32, batching=False, compiled=compiled,
-                                  chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
+                                  chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}", **more)
     engine.read = []
     engine.model.register_forward_pre_hook(
         lambda module, args, kwargs: engine.read.append(kwargs["input_ids"].shape[1]), with_kwargs=True)
@@ -98,6 +99,97 @@ def test_a_sampled_answer_is_the_same_too(small):
     ask(small, begin)
     assert ask(small, begin + ' ' + end, **settings) == want
     assert ask(small, begin + ' ' + end, **settings) == want  # the very same prompt again
+
+
+@pytest.fixture(params=[False, True], ids=["uncompiled", "compiled"])
+def drafting(request, tmp_path, monkeypatch):
+    """ Loads an engine with a drafter: `own` is Gemma 4's, which reads the target's keys and values. """
+    engines = []
+
+    def made(own):
+        if own:
+            request.getfixturevalue("needs_gemma4")
+            if not request.param:  # a growing cache keeps a prompt only within the sliding window
+                monkeypatch.setitem(SHAPE, "sliding_window", 400)
+        # Uncompiled, a model whose layers share keys and values is not read in parts.
+        folder = make_target(tmp_path / "model", shared=2 if request.param else 0) if own else small_llama(tmp_path / "model")
+        drafter = make_drafter(tmp_path / "drafter") if own else small_llama(tmp_path / "drafter")
+        engines.append(load(folder, monkeypatch, request.param, assistant_model=str(drafter), num_assistant_tokens=3))
+        if request.param:
+            if not engines[0]._compiled_drafts:
+                pytest.skip("only torchnative compiles the drafting in the background")
+            assert engines[0]._compiled.torchnative_compile["background"].wait(240)
+        engine, engine.taken = engines[0], []
+        take = engine._prefixes.take
+
+        def noted(*args):
+            cache, held = take(*args)
+            engine.taken.append(held)
+            return cache, held
+
+        monkeypatch.setattr(engine._prefixes, "take", noted)
+        return engine
+
+    yield made
+    for engine in engines:
+        engine.close()
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["llama", "gemma"])
+def test_a_drafting_request_goes_on_from_a_kept_prompt(drafting, own):
+    engine = drafting(own)
+    if not engine._reads_in_parts():
+        pytest.skip("upstream's preallocated cache of a sliding window cannot be rewound, so nothing is kept")
+    begin = words(engine, 160, 1)
+    talks = [begin + " " + words(engine, 20, seed) for seed in (2, 3)]
+    want = []
+    for talk in talks:
+        engine._prefixes.clear()
+        plain, kept = ask(engine, talk), bits(engine)
+        engine._prefixes.clear()
+        assert ask(engine, talk, draft=True) == plain
+        assert same_bits(kept, bits(engine))  # with or without the drafter, and so of use to both
+        want.append((plain, kept))
+    for first, second in ((True, True), (True, False), (False, True)):
+        engine._prefixes.clear()
+        for talk, draft, (answer, kept) in zip(talks, (first, second), want):
+            assert ask(engine, talk, draft=draft) == answer
+            assert same_bits(kept, bits(engine))
+        assert engine.taken[-2] == 0 and engine.taken[-1] >= PART
+
+
+def test_a_reply_that_stops_drafting_keeps_its_prompt(drafting, monkeypatch):
+    engine = drafting(False)
+    talk = words(engine, 100, 1)
+    want = ask(engine, talk)
+    cold = bits(engine)
+    engine._prefixes.clear()
+    engine.speculation = "auto"
+    monkeypatch.setattr(engine._speeds, "drafting_is_next", lambda: True)
+    stopped = []
+
+    def gives_up(pace, length):  # after its first block
+        if not pace.gave_up:
+            stopped.append(length)
+            pace.gave_up = True
+            return True
+        return False
+
+    monkeypatch.setattr(engine_module._Pace, "gives_up", gives_up)
+    for _ in range(2):
+        assert ask(engine, talk) == want
+        assert same_bits(cold, bits(engine))
+    assert len(stopped) == 2 and engine.taken[-1] >= 5 * PART
+
+
+def test_a_block_diffusion_drafter_reads_the_whole_prompt(target_folder, drafter_folder, monkeypatch):  # noqa: F811
+    """ It drafts from what the target made of every token, which is not kept. """
+    engine = load(target_folder, monkeypatch, assistant_model=drafter_folder)
+    talk = words(engine, 60, 1)
+    want = ask(engine, talk)
+    for _ in range(2):
+        assert ask(engine, talk, draft=True) == want
+        assert engine.read[0] > 3 * PART
 
 
 def test_another_client_reads_everything_itself(small):
