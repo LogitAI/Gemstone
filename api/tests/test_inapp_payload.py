@@ -5,6 +5,7 @@ app's own `gemstone_ondevice`. In a fresh interpreter where the server's package
 uvicorn, websockets) cannot be imported, `gemstone_ondevice` configures the engine with the app's model
 directory and lists its models through `gemstone_engine.inapp`. No model, no network.
 """
+import ast
 import fnmatch
 import shutil
 import subprocess
@@ -63,3 +64,15 @@ def test_ondevice_lists_the_app_models_without_the_server_packages(tmp_path):
     result = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
+
+
+def _parameters(path, function):
+    tree = ast.parse(path.read_text())
+    arguments = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == function).args
+    return {a.arg for a in arguments.args + arguments.kwonlyargs}
+
+
+def test_the_app_can_set_every_option_of_the_engine():
+    """`gemstone_ondevice.configure` names the options, for the type check; `engine_class` is for the engine's tests."""
+    engine = _parameters(ROOT / "api" / "src" / "main" / "inapp.py", "configure") - {"engine_class"}
+    assert _parameters(ONDEVICE / "__init__.py", "configure") == engine

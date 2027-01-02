@@ -1268,7 +1268,8 @@ id or a catalogue name). Checking it shows the size of the download and the free
 then a button downloads it. A model that does not fit gets a text with both numbers and no button, and one that is there is
 said to be. Progress and cancelling work as for the helper model. Above, the models the
 app proposes (`registry.OFFERS`; `GET /api/offers`, `inapp.offers()`), today Gemma 4 E4B in Google's checkpoint for mobile
-devices: a button with the size of the download and the memory it needs, which only fills in and checks the name. Where the
+devices: a button with the size of the download and the memory it needs, which only fills in and checks the name, and
+under it what the model is good for (`model_description`, there "recommended for Korean"). Where the
 device that would run it has less memory there is a text instead. It is never the default, no first use downloads it, and it goes
 from the list when it is there. On phones its drafter is neither offered nor used (leader, 2026-12-27). Below, each downloaded model has a button to
 remove it, which asks first; a derived model is not listed there. An update of a downloaded model is not offered: remove

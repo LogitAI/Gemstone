@@ -3,73 +3,86 @@
 The engine is `gemstone_engine`: the app's copy of `api/src/main` without the server-only files
 (`app/src/androidMain/python-engine-excludes.txt`). `configure`, `models`, `prepare`, `release_memory`, `offers`, `pull`, `pull_plan`, `pull_steps`, `delete` and `chat` are its `inapp` entry
 point. `load_check` and `model_check` are the step 1 and step 3 device checks.
+
+`typedpythonCheck` checks this file before the app's Python is built, hence the annotations.
 """
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # the engine is imported by the first call, not with this module
+    from collections.abc import Iterator
+
+    from gemstone_engine.registry import Registry
 
 
-def configure(models_dir=None, **options):
+def configure(models_dir: str | None = None, *, max_memory: int | str | None = None, max_loaded: int = 1,
+              threads: int | None = None, device: str | None = None,
+              quantization: str | dict[str, str | None] | None = None, speculation: str | None = None) -> Registry:
     """`gemstone_engine.inapp.configure`: the app's model directory, residency limits, threads, device, format."""
     from gemstone_engine import inapp
 
-    return inapp.configure(models_dir, **options)
+    return inapp.configure(models_dir, max_memory=max_memory, max_loaded=max_loaded, threads=threads, device=device,
+                           quantization=quantization, speculation=speculation)
 
 
-def models():
+def models() -> list[dict[str, object]]:
     """The models stored on the device (`gemstone_engine.inapp.models`)."""
     from gemstone_engine import inapp
 
     return inapp.models()
 
 
-def prepare(model_id):
+def prepare(model_id: str) -> bool:
     """Load `model_id` ahead of its first message (`gemstone_engine.inapp.prepare`)."""
     from gemstone_engine import inapp
 
     return inapp.prepare(model_id)
 
 
-def release_memory():
+def release_memory() -> bool:
     """Unload the models unless one is answering (`gemstone_engine.inapp.release_memory`)."""
     from gemstone_engine import inapp
 
     return inapp.release_memory()
 
 
-def offers():
+def offers() -> list[dict[str, object]]:
     """The models the app proposes for a download (`gemstone_engine.inapp.offers`)."""
     from gemstone_engine import inapp
 
     return inapp.offers()
 
 
-def pull(model_id):
+def pull(model_id: str) -> str:
     """Download `model_id` into the app's model directory (`gemstone_engine.inapp.pull`); returns its Hugging Face id."""
     from gemstone_engine import inapp
 
     return inapp.pull(model_id)
 
 
-def pull_plan(model_id):
+def pull_plan(model_id: str) -> dict[str, object]:
     """The size of `model_id` and the free space, before a pull (`gemstone_engine.inapp.pull_plan`)."""
     from gemstone_engine import inapp
 
     return inapp.pull_plan(model_id)
 
 
-def pull_steps(model_id):
+def pull_steps(model_id: str) -> Iterator[dict[str, object]]:
     """`pull`, yielding its progress events (`gemstone_engine.inapp.pull_steps`)."""
     from gemstone_engine import inapp
 
     return inapp.pull_steps(model_id)
 
 
-def delete(model_id):
+def delete(model_id: str) -> None:
     """Remove `model_id` from the app's model directory (`gemstone_engine.inapp.delete`)."""
     from gemstone_engine import inapp
 
     inapp.delete(model_id)
 
 
-def chat(model_id, history, message):
+def chat(model_id: str, history: list[dict[str, object]], message: str) -> Iterator[str]:
     """The reply's WebSocket frames, ending with `<EOS>` (`gemstone_engine.inapp.chat`)."""
     from gemstone_engine import inapp
 
@@ -109,9 +122,9 @@ def model_check(path: str, model_id: str = "HuggingFaceTB/SmolLM2-135M-Instruct"
     import sys
     import time
 
-    lines = []
+    lines: list[str] = []
 
-    def note(text):
+    def note(text: str) -> None:
         lines.append(text)
         with open(path, "w") as out:
             out.write("\n".join(lines) + "\n")

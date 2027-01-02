@@ -36,17 +36,20 @@ python {
     sourceSets {
         val commonMain by getting {
             dependencies {
-                implementation("tokenizers")
-                implementation("safetensors")
-                implementation("hf-xet")
-                implementation("psutil")
+                // Each at the version of uv.lock, which the tests run with: what has no Android wheel is built here,
+                // and a new release can fail to (regex 2027.1.1 calls timespec_get, which Android 24 has not).
+                implementation("tokenizers==0.23.3")
+                implementation("safetensors==0.8.0")
+                implementation("hf-xet==1.8.0")
+                implementation("psutil==7.2.2")
                 // #42 step 2: the engine itself. torchnative publishes a cp315t android_24_arm64_v8a wheel on PyPI
                 // from 0.1.0b12 (thisisthepy/torchnative#477, PR #478); the same version as uv.lock's floor (#74).
                 // A local build can still be passed with -Pgemstone.androidWheels=<dir> (find-links), never committed.
                 implementation("torchnative==0.1.0b13")
                 implementation("transformers==5.26.0")  // the version in uv.lock
-                implementation("numpy")  // transformers' dependency; no Android wheel, built with the numpy recipe
-                implementation("requests")  // the tool modules import it (api/src/main/harness/tools)
+                implementation("numpy==2.5.5")  // transformers' dependency; no Android wheel, built with the numpy recipe
+                implementation("regex==2026.11.15")  // transformers' dependency
+                implementation("requests==2.34.2")  // the tool modules import it (api/src/main/harness/tools)
             }
             // The engine itself: api/src/main as the package `gemstone_engine` (syncGemstoneEngine below).
             libDirs("build/generated/gemstoneEngine")
@@ -90,6 +93,10 @@ val syncGemstoneEngine by tasks.registering(Sync::class) {
 }
 tasks.matching { it.name.startsWith("buildPython") || it.name.startsWith("typedpythonCheck") }.configureEach {
     dependsOn(syncGemstoneEngine)
+}
+// typedpythonCheck reads declared dependencies but no libDirs, and gemstone_ondevice imports the engine.
+dependencies {
+    "typedpythonStubs"(files(layout.buildDirectory.dir("generated/gemstoneEngine")))
 }
 
 
