@@ -575,6 +575,19 @@ request. An answer never depends on earlier requests; the time it takes may.
   logits after 2,100 were bit-equal with and without a kept cache, and reading in parts took 5 %
   longer (4.6 s against 4.4 s). First token of the second question, three runs each, same answer: a
   talk of 1,560 tokens 1.2 to 1.5 s instead of 2.9 to 3.2 s, one of 3,840 tokens 1.0 to 1.1 s instead of 9.1 s.
+- The tree against the whole caches before it, measured on the same Mac (2027-01-02, Gemma 4 E4B for mobile, compiled, torchnative 0.1.0b13,
+  instructions of 3,000 tokens, greedy; time to the first text, one run each). All 13 answers were the same.
+
+  | | before | with the tree |
+  |---|---|---|
+  | one talk, first question | 27.5 s | 27.1 s |
+  | the same talk, questions 2, 3, 4 (each about 400 new tokens) | 7.0, 7.1, 6.2 s | 6.8, 6.6, 6.2 s |
+  | three talks in turn, first questions | 27.3, 8.7, 7.8 s | 29.7, 8.3, 7.8 s |
+  | three talks in turn, second questions | 8.1, 8.7, 8.2 s | 4.1, 1.0, 4.1 s |
+  | kept after one talk, after three | 557, 419 MB | 557, 653 MB |
+
+  Before, only one of the three talks was held, so each question read everything after the instructions again. For the
+  third questions the version before was disturbed by other work (12 to 14 s); with the tree they took 0.8 to 1.1 s.
 
 Tests: `api/tests/test_alone_first.py` (a second request during the prompt, in the middle of the answer and at the same time);
 `api/tests/test_prefix_cache.py` (bits, branches, requests at once, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
