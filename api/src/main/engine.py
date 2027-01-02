@@ -150,6 +150,7 @@ class Engine:
     alone_first = True  # a request that finds the model free runs alone until another one comes (S1.12)
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
     _prefixes = PrefixCaches(0)  # keeps nothing; `__init__` gives every engine its own (S1.12)
+    _on_gpu = False  # torchnative runs the model on a GPU (S1.11)
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
@@ -257,8 +258,11 @@ class Engine:
         # Continuous batching, or the reason it is off.
         self._batcher: Optional[_Batcher] = None
         self.batching_unavailable: Optional[str] = None
+        self._on_gpu = _torchnative_gpu(self.model)
         if not batching:
             self.batching_unavailable = "turned off (batching=False)"
+        elif self._on_gpu:
+            self.batching_unavailable = "torchnative answers one request at a time on the GPU"
         else:
             try:
                 self._batcher = _Batcher(
@@ -276,11 +280,13 @@ class Engine:
                 logger.warning("Continuous batching is off for %s: %s", model_id, e)
 
         phases.mark("batching")
-        if compiled and str(device) == "cpu":
+        if compiled and str(device) == "cpu" or self._on_gpu:
             self._graphs_were_kept = graphs_dir is not None and os.path.isdir(graphs_dir) and bool(os.listdir(graphs_dir))
             if self._assistant_model is not None:
                 self._compiled_assistant = _with_own_hooks(self._assistant_model)
             self._compiled, self._compiled_drafts = _compile_in_background(self.model, self._compiled_assistant, graphs_dir)
+        if self._on_gpu:
+            self._check_gpu()
 
         # The footprint the registry budgets for (SPEC S1.14): weights plus the paged KV cache.
         if self._batcher is not None:
@@ -292,6 +298,26 @@ class Engine:
         logger.info("Loaded %s on device %s (%s, quantization %s, batching %s) %s", model_id,
                     first.device if first is not None else device, str(self.model.dtype).removeprefix("torch."),
                     quantization or "none", "on" if self._batcher is not None else "off", phases)
+
+    def _check_gpu(self):
+        """
+        Two sampled tokens, so that a torchnative that cannot serve this model on the GPU is refused here and not at
+        the first request. A drafter that it does not compile is left out.
+        """
+        why = "it cannot compile the model there" if self._compiled is None else None
+        if why is None:
+            if self._assistant_model is not None and not self._compiled_drafts:
+                logger.warning("The drafter is off: torchnative does not compile it, which the GPU needs.")
+                self._assistant_model = self._compiled_assistant = None
+            try:
+                for _ in self._generate_exclusive([0, 0], 2, 0.8, 0.95, 40, 0.0, 1.0, 1.0, 1, None, {}):
+                    pass
+            except NotImplementedError as e:
+                why = str(e).splitlines()[0]
+        if why is not None:
+            self.close()
+            raise ValueError(f"The installed torchnative does not run this model on {self.model.device.type!r} ({why}). "
+                             "Use the device 'cpu', or a newer torchnative.")
 
     @property
     def batching(self) -> bool:
@@ -602,7 +628,8 @@ class Engine:
 
         kv_lock = getattr(session_kv, "lock", None) or nullcontext()
         with kv_lock, gate.exclusive(self._wait()) if share is None else nullcontext(share) as share:
-            inputs = torch.tensor([input_ids], dtype=torch.long, device=self.model.device)
+            # On the GPU torchnative takes the ids on the CPU: our stop test and sampler then work there, as transformers lets them.
+            inputs = torch.tensor([input_ids], dtype=torch.long, device="cpu" if self._on_gpu else self.model.device)
             if batch_params is None:
                 streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
             else:
@@ -626,7 +653,8 @@ class Engine:
             takes = not kwargs or self._compiled_drafts and set(kwargs) == {"assistant_model"}
             # But the own model's growing cache drops what leaves a sliding window, and then each question of a long
             # talk would read all of it again. The compiled one's keeps it, before its graphs are there as well.
-            if fast is not None and takes and (fast.torchnative_compile["background"].ready or (
+            # On the GPU it is always the compiled one, which also serves without its graphs: only it takes ids on the CPU.
+            if fast is not None and takes and (self._on_gpu or fast.torchnative_compile["background"].ready or (
                     session_kv is None and prefix_owner is not None and prompt_length > PART and self._prefixes.on
                     and self._reads_in_parts() and not stays_whole(model, prompt_length + max_new_tokens)
                     and self._has_room_for_whole(prompt_length))):
@@ -799,6 +827,17 @@ def _with_own_hooks(module):
         if name.endswith(("_hooks", "_hooks_with_kwargs", "_hooks_always_called")) and isinstance(value, dict):
             vars(twin)[name] = type(value)()
     return twin
+
+
+def _torchnative_gpu(model) -> bool:
+    """ Whether torchnative runs `model` on Apple's GPU. PyTorch serves there as on the CPU, torchnative only what it compiles. """
+    if model.device.type != "mps":
+        return False
+    try:
+        import torchnative  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
