@@ -382,7 +382,7 @@ requires-dist = [
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'torch') or (sys_platform == 'win32' and extra == 'torch')", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "gemstone", extra = "torch" } },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda'" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'torch'" },
-    { name = "torchnative", marker = "extra == 'torchnative'", specifier = ">=0.1.0b13" },
+    { name = "torchnative", marker = "extra == 'torchnative'", specifier = ">=0.1.0b14" },
     { name = "transformers", specifier = ">=5.22,<5.28" },
     { name = "uvicorn", specifier = ">=0.34.2" },
     { name = "websockets", specifier = ">=15.0.1" },
@@ -1589,7 +1589,7 @@ wheels = [
 
 [[package]]
 name = "torchnative"
-version = "0.1.0b13"
+version = "0.1.0b14"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
@@ -1601,19 +1601,19 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/b3/099bb1033695128c98957dbfae99111c862e63069ac541c0c42b1dd15bbb/torchnative-0.1.0b13-cp313-abi3-android_24_arm64_v8a.whl", hash = "sha256:6fbf151ad5916cae8fc4ab6c9c84136203acd37d4a825c8a701528e10198cdaa", size = 17591845, upload-time = "2026-12-28T02:03:45.959Z" },
-    { url = "https://files.pythonhosted.org/packages/bf/8a/d87334d07616eeb21a26220a72c348d2586f8b11895e201d8cd4347b2c93/torchnative-0.1.0b13-cp313-abi3-ios_13_0_arm64_iphoneos.whl", hash = "sha256:3b26ef6b1ca5a99c1df904ac22005636c88a790c5c5ec43dba754c5969068c23", size = 17444943, upload-time = "2026-12-28T02:03:49.64Z" },
-    { url = "https://files.pythonhosted.org/packages/06/50/d78011f35c637dd8d1cb27f35d0ff0864e07b185a1b662a54fbadb3a8a80/torchnative-0.1.0b13-cp313-abi3-ios_14_0_arm64_iphonesimulator.whl", hash = "sha256:3cbb52e968fb41cc262a569cc4e6babc840315cb2d568deb41bb5a7bf8937134", size = 17420555, upload-time = "2026-12-28T02:03:53.006Z" },
-    { url = "https://files.pythonhosted.org/packages/b4/b6/92d2321ce42abacab67069f598cc39ad7cb95bf80e900cc933acd1a2bf1e/torchnative-0.1.0b13-cp313-abi3-macosx_11_0_arm64.whl", hash = "sha256:b824a2a92c62a1fab5c6e948286bd78a5535f039875041daf743b7ae0e380bf2", size = 17467238, upload-time = "2026-12-28T02:03:57.946Z" },
-    { url = "https://files.pythonhosted.org/packages/fd/7f/f22540977d189db3a05b90fd477f81efdf2cb3be0c302b0e7dab0878e600/torchnative-0.1.0b13-cp313-abi3-manylinux_2_17_aarch64.whl", hash = "sha256:55be85c9c649c7d934e9ef6f872061a63506df93b53d538d3ee11ccf998c770a", size = 17146185, upload-time = "2026-12-28T02:04:01.779Z" },
-    { url = "https://files.pythonhosted.org/packages/de/6b/28998c45434c0e92a44491e23ae88cd878e29805bf49c080f3a6d29d8c6b/torchnative-0.1.0b13-cp313-abi3-manylinux_2_17_x86_64.whl", hash = "sha256:cedf8254a40ce5634dac4afc4d927e58632a7e835645e3ed460bccae3a2efd01", size = 17464802, upload-time = "2026-12-28T02:04:05.294Z" },
-    { url = "https://files.pythonhosted.org/packages/4b/33/0aec48141304a8e2f847650e69cbfd4149c55908e3c4dd5e4865af14c5e8/torchnative-0.1.0b13-cp313-abi3-pyemscripten_2026_0_wasm32.whl", hash = "sha256:97c4a695373b38780c80586fdb6a282110416c163c8b23abe9f7139a54fcad80", size = 15849467, upload-time = "2026-12-28T02:04:08.524Z" },
-    { url = "https://files.pythonhosted.org/packages/fb/26/97b35bc07e0d2ec316c0e3a5d51b2a3b2ecbbeb3f6dc1c161544550129da/torchnative-0.1.0b13-cp313-abi3-win_amd64.whl", hash = "sha256:5952ab982f9989c100dd5399e084708c65880cc78a78d5038b2b0832fa5288fd", size = 17585290, upload-time = "2026-12-28T02:04:11.823Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/6e/5acf3b589c00865a72b6c6eae471f457fb474ee20d4c81ef1e9944193113/torchnative-0.1.0b13-cp313-abi3-win_arm64.whl", hash = "sha256:0f0c1bd8c7cf94491514fe0ad6eb02fca068ec4584a149de90fcd828f6b1b4f9", size = 17287737, upload-time = "2026-12-28T02:04:15.176Z" },
-    { url = "https://files.pythonhosted.org/packages/81/b9/55b29bb42f8cd2efce9f21182850a33486f8ae9e63b58f3c4600555bdcae/torchnative-0.1.0b13-cp315-cp315t-android_24_arm64_v8a.whl", hash = "sha256:db425d8b4975d74845da1adfa3e75adac495c69d81b92bb3cad6d620026f6608", size = 20515697, upload-time = "2026-12-28T02:04:18.61Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/12/59778cf61602a0bc964d733ebe0ebf4a7bc6fb21cabb463ae379f4700f4a/torchnative-0.1.0b13-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:0bf08c9fb4fae58163c496f90837e148c47eed97ccc76f8168af6536efdc62a0", size = 17475358, upload-time = "2026-12-28T02:04:22.309Z" },
-    { url = "https://files.pythonhosted.org/packages/47/b7/ad3413a534f9334056d8e6763e35fa8c488cbb56dbd95bba21aa0a3fc4e2/torchnative-0.1.0b13-cp315-cp315t-manylinux_2_17_aarch64.whl", hash = "sha256:68139d6ed24a6dec677a71f39814abb7ca99a95913a10607bb3ddec797c0caef", size = 17154587, upload-time = "2026-12-28T02:04:26.29Z" },
-    { url = "https://files.pythonhosted.org/packages/06/cf/e67245324eb3c9ea8ad373fbcdb8742ebde7b00c7c21d3c7f8a949f80982/torchnative-0.1.0b13-cp315-cp315t-manylinux_2_17_x86_64.whl", hash = "sha256:adfd935703b1222afe9e005fbbfb5615c04d6eeae0eb8924f60729952bf27e61", size = 17473677, upload-time = "2026-12-28T02:04:30.322Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/47/9c05a1f6e195e5dfbdaa31dc10b841c13266e4a37431cef5d9bdb5ee1f96/torchnative-0.1.0b14-cp313-abi3-android_24_arm64_v8a.whl", hash = "sha256:10e87ee8c54e12633be59bc44e397125b7ab7b3ee122bc507db179304327f7f1", size = 17658338, upload-time = "2027-01-02T13:18:33.956Z" },
+    { url = "https://files.pythonhosted.org/packages/20/cf/5b017b077153fe485c4f61270bef01f0ccb38ed0d225efe31d2dd2d286b1/torchnative-0.1.0b14-cp313-abi3-ios_13_0_arm64_iphoneos.whl", hash = "sha256:37ab1c23e5bc34a9654a330cf26444a94d8e64e9ec36f85c760edd645654b402", size = 17519794, upload-time = "2027-01-02T13:18:36.785Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/02/bb21af969e417e6be23cbb085d33cf55462f32fefe58360d0a226c18c11b/torchnative-0.1.0b14-cp313-abi3-ios_14_0_arm64_iphonesimulator.whl", hash = "sha256:d24acee47c99acb2191e8c3c3025d515e150fa44cd7fdc34543c53c6ead4a025", size = 17492886, upload-time = "2027-01-02T13:18:40.424Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/99/34c51a27008f51f22cf06302a0cec0e6b3c979d707c4d12372b872055957/torchnative-0.1.0b14-cp313-abi3-macosx_11_0_arm64.whl", hash = "sha256:b64eaa446cb93f815f445275a9158f24b245878479ebe96df8d55da290aef48e", size = 17550413, upload-time = "2027-01-02T13:18:43.084Z" },
+    { url = "https://files.pythonhosted.org/packages/05/83/d46405b707227613f1914071999a680ce748513a89940b22356e0d16af7f/torchnative-0.1.0b14-cp313-abi3-manylinux_2_17_aarch64.whl", hash = "sha256:4dd202d12c4e589675459f7ff8c40e1610a33d66bad53b0665bc5e154b6606f5", size = 17213684, upload-time = "2027-01-02T13:18:46.18Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/e1/e23099247483c5e6c961a47ba34b1905d8a7f4cd7df8080c6b5fbe706351/torchnative-0.1.0b14-cp313-abi3-manylinux_2_17_x86_64.whl", hash = "sha256:6741d9974fd31e7941fa8872b47e5057f7e4d3d690ce9a7e6074ec8bce6faa43", size = 17566858, upload-time = "2027-01-02T13:18:49.042Z" },
+    { url = "https://files.pythonhosted.org/packages/93/c7/b12bc4b28d6f5c7d574b5629d51e33802ffe60a7ebd3ff6338dff66cd71c/torchnative-0.1.0b14-cp313-abi3-pyemscripten_2026_0_wasm32.whl", hash = "sha256:4e532adca26ae1db55df703093afe9ab04b24711934052bb65d49deb4077ef29", size = 15899829, upload-time = "2027-01-02T13:18:51.721Z" },
+    { url = "https://files.pythonhosted.org/packages/87/76/c6d525ec1bac8a1cac2fb5e03935b1c1b74d13d4446a1affd407e2f103bd/torchnative-0.1.0b14-cp313-abi3-win_amd64.whl", hash = "sha256:bae2dd7876aebff58fbcc6991bed37066ecf1c33b04ee0fd44d0c4c7c8fbe3f9", size = 17685562, upload-time = "2027-01-02T13:18:54.791Z" },
+    { url = "https://files.pythonhosted.org/packages/53/14/d6ef3935ad7881b7625f30e6f6e36d8be3e0095d4bc9769de606b70a04b0/torchnative-0.1.0b14-cp313-abi3-win_arm64.whl", hash = "sha256:c05db5bd54251ec0aa3edf60887c11d3085fc58279154fabbc53c74a1aa9ef45", size = 17354672, upload-time = "2027-01-02T13:18:57.463Z" },
+    { url = "https://files.pythonhosted.org/packages/82/9c/79f485fe1ca91aef0a827fe5e1590ce195b9b0ec87458edfff2d7cb4e922/torchnative-0.1.0b14-cp315-cp315t-android_24_arm64_v8a.whl", hash = "sha256:60956b8358cec22975df825b80da08f7e7b16183851fe967e3edd543d319e806", size = 20578883, upload-time = "2027-01-02T13:19:00.234Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/bc/3823774c7576093bdff7d89f96f929eeabf45b71e3faa4fc65a9e02f8702/torchnative-0.1.0b14-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:9c3a6f741d52ab55fbce28789dcab78de455f38b34590937df3d0ffe23cb81b9", size = 17555115, upload-time = "2027-01-02T13:19:03.127Z" },
+    { url = "https://files.pythonhosted.org/packages/da/4c/7fc8b3fd0e195ea35cd4ed93bc41331764893c7af0a34ddf7eb58cd6f6bb/torchnative-0.1.0b14-cp315-cp315t-manylinux_2_17_aarch64.whl", hash = "sha256:f089bfcaa2ce1bea04c72b6075075127f902b18f9229985274ac12794a39a4e0", size = 17220028, upload-time = "2027-01-02T13:19:05.641Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/67/59f0dcd2c8bc5f1df2efa30170fc4aa78945949ecca70a584119c3c8ed87/torchnative-0.1.0b14-cp315-cp315t-manylinux_2_17_x86_64.whl", hash = "sha256:fd60b20e19103ba0d33c8df4e5389be458c945e547171f781afcb91dc9b3503e", size = 17579766, upload-time = "2027-01-02T13:19:08.347Z" },
 ]
 
 [[package]]

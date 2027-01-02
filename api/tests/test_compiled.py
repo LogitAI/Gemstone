@@ -338,6 +338,21 @@ def test_a_cache_in_float16_moves_between_both_kinds(engine):
     assert made.layers[0].keys[0, 0, :6, 0].tolist() == [0.0, 0.0, 0.0, 4.0, 5.0, 65504.0]
 
 
+@pytest.mark.parametrize(("platform", "asked", "kept"), [
+    ("darwin", None, "0"), ("linux", None, "0"), ("win32", None, "0"), ("darwin", "1", "1"), ("android", None, None), ("ios", None, None),
+    ("android", "0", "0")])
+def test_a_computer_keeps_float32_and_a_phone_what_torchnative_takes(monkeypatch, platform, asked, kept):
+    import os
+    from api.src.main import engine, registry
+
+    monkeypatch.setenv("TORCHNATIVE_KV_FLOAT16", asked or "")  # so that it is put back afterwards
+    if asked is None:
+        monkeypatch.delenv("TORCHNATIVE_KV_FLOAT16")
+    monkeypatch.setattr(registry.sys, "platform", platform)
+    engine._keep_replies_the_same()
+    assert os.environ.get("TORCHNATIVE_KV_FLOAT16") == kept
+
+
 @pytest.mark.real_model
 @pytest.mark.torchnative_only
 @pytest.mark.parametrize("quantization", [None, "q8_0", "q4_0"])

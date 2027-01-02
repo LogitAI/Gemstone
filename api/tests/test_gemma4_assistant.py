@@ -245,6 +245,27 @@ def test_the_block_length_and_the_limits_come_from_the_checkpoints(tiny, drafter
         assert chosen.generation_config.num_assistant_tokens == expected
 
 
+def test_a_phone_drafts_one_token(tiny, drafter_folder, monkeypatch):
+    if TEST_DEVICE != "cpu":
+        pytest.skip("a phone runs the model on its CPU")
+    from api.src.main import registry
+    monkeypatch.setattr(registry, "on_phone", lambda: True)
+    load = lambda asked: engine_module._load_assistant_model(drafter_folder, asked, tiny.model, tiny.tokenizer, dict(local_files_only=True))
+    assert load(None).generation_config.num_assistant_tokens == 1
+    assert load(3).generation_config.num_assistant_tokens == 3
+
+
+def test_a_drafter_that_cannot_be_used_leaves_the_model_without_one(tiny, tmp_path, caplog):
+    ask = [{"role": "user", "content": PROMPTS[0]}]
+    load = lambda speculation: engine_module.Engine(tiny.model_id, assistant_model=str(tmp_path / "gone"), speculation=speculation,
+                                      dtype=tiny.model.dtype, device=TEST_DEVICE, chat_template=tiny.chat_template, local_files_only=True, batching=False, compiled=False)
+    plain = load("auto")
+    assert plain.speculation == "off" and "answers without its drafter" in caplog.text
+    assert "".join(plain(ask, max_new_tokens=20, temperature=0)) == "".join(tiny(ask, draft=False, max_new_tokens=20, temperature=0))
+    with pytest.raises(Exception):  # named by the caller itself, for `draft=True`
+        load("off")
+
+
 def test_the_drafters_table_stays_in_its_file_where_the_torch_can_do_that(tiny, tmp_path, monkeypatch):
     """ 268 of the E4B drafter's 314 MB in float32 are its table, which its file has in bfloat16. """
     import torch

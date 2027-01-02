@@ -197,6 +197,7 @@ class Engine:
         drafter was made for) for the requests that ask for it (`draft=True`, SPEC S1.18).
         `speculation` decides for the requests that do not say: `"off"` never drafts, `"on"` drafts for a
         request that finds the model free, `"auto"` does so only as long as drafting is the faster way here.
+        With either, a drafter that is missing or refused leaves the model without one instead of raising.
         `compiled=False` keeps torchnative from compiling the model for the exclusive path in the background.
         `graphs_dir` is a folder that keeps the compiled graphs, so the next load of this model does not compile
         again; None keeps none. It must be the application's own: torchnative trusts what is in it.
@@ -236,7 +237,12 @@ class Engine:
         self.device = device
         self._assistant_model = None
         if assistant_model is not None:
-            self._assistant_model = _load_assistant_model(assistant_model, num_assistant_tokens, self.model, raw_tokenizer, hub_kwargs)
+            try:
+                self._assistant_model = _load_assistant_model(assistant_model, num_assistant_tokens, self.model, raw_tokenizer, hub_kwargs)
+            except Exception as e:
+                if speculation == "off":  # it was asked for by name, for the requests that say `draft=True`
+                    raise
+                logger.warning("%s answers without its drafter %s: %s", model_id, assistant_model, e)
             phases.mark("drafter")
         if self._assistant_model is not None:
             self.speculation = speculation
@@ -801,6 +807,18 @@ def _with_own_hooks(module):
     return twin
 
 
+def _keep_replies_the_same():
+    """
+    On a computer the compiled model keeps its keys and values in float32, as the uncompiled one and the batch do, so that a
+    seed gives the same reply on each. torchnative would keep float16 on a 64-bit ARM processor; phones take that for the
+    memory and the speed. Who has set TORCHNATIVE_KV_FLOAT16 has chosen.
+    """
+    from .registry import on_phone
+
+    if not on_phone():
+        os.environ.setdefault("TORCHNATIVE_KV_FLOAT16", "0")
+
+
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
@@ -816,6 +834,7 @@ def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tupl
     if not takes_static_cache(model):
         return None, False
     takes = inspect.signature(in_background).parameters
+    _keep_replies_the_same()
     kept = {"cache_dir": graphs_dir} if graphs_dir is not None and "cache_dir" in takes else {}
     if assistant_model is None or hasattr(assistant_model.config, "target_layer_ids") or "assistant_model" not in takes:
         return in_background(model, **kept), False
@@ -880,9 +899,13 @@ def _load_assistant_model(assistant_model: str, num_assistant_tokens: Optional[i
     if gemma4:
         _check_gemma4_assistant(assistant_model, config, target)
         if num_assistant_tokens is None:
-            # On a CPU every drafted token costs, right or wrong. Elsewhere the length its authors chose.
-            on_cpu = target.device.type == "cpu"
-            num_assistant_tokens = 2 if on_cpu else _assistant_tokens_of(assistant_model, hub_kwargs)
+            # On a CPU every drafted token costs, right or wrong, and on a phone two cost more than they bring.
+            # Elsewhere the length its authors chose.
+            from .registry import on_phone
+            if target.device.type != "cpu":
+                num_assistant_tokens = _assistant_tokens_of(assistant_model, hub_kwargs)
+            else:
+                num_assistant_tokens = 1 if on_phone() else 2
     num_assistant_tokens = 4 if num_assistant_tokens is None else num_assistant_tokens
     if num_assistant_tokens < 1:
         raise ValueError(f"num_assistant_tokens must be at least 1, got {num_assistant_tokens}.")

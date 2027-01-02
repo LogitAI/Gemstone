@@ -152,13 +152,15 @@ def test_an_offer_has_its_size_and_whether_the_device_has_the_memory(hub, monkey
     assert reg.offers() == []
 
 
-@pytest.mark.parametrize("platform, drafts", [("darwin", True), ("android", False), ("ios", False)])
-def test_the_drafter_of_e4b_is_not_for_phones(hub, monkeypatch, platform, drafts):
+@pytest.mark.parametrize("platform", ["darwin", "android", "ios"])
+@pytest.mark.parametrize("size, on_phones", [("E4B", True), ("E2B", False)])
+def test_of_gemma_4_only_e4b_drafts_on_phones(hub, monkeypatch, platform, size, on_phones):
     monkeypatch.setattr(registry_module.sys, "platform", platform)
-    cached(hub, "google/gemma-4-E4B-it-assistant", CAUSAL[0])
+    drafts, target = on_phones or platform == "darwin", f"google/gemma-4-{size}-it-qat-mobile-transformers"
+    cached(hub, f"google/gemma-4-{size}-it-assistant", CAUSAL[0])
     reg = Registry(loader=lambda hf_id: None, store=HFStore(), aliases=AliasStore(None))
-    assert bool(reg.assistants(E4B)) is drafts
-    assert bool(registry_module.assistant_options(E4B, reg.store, "auto")) is drafts
+    assert bool(reg.assistants(target)) is drafts
+    assert bool(registry_module.assistant_options(target, reg.store, "auto")) is drafts
 
 
 def test_api_models_and_tags_hide_other_repos(hub, monkeypatch):

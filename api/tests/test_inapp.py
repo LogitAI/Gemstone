@@ -202,6 +202,52 @@ def test_pull_steps_report_the_files_and_delete_removes_the_model(setup):
         inapp.delete(SMOL, registry=reg)
 
 
+E4B, DRAFTER = "google/gemma-4-E4B-it-qat-mobile-transformers", "google/gemma-4-E4B-it-assistant"
+
+
+@pytest.fixture
+def phone(monkeypatch):
+    from api.src.main import registry as registry_module
+
+    monkeypatch.setattr(registry_module, "on_phone", lambda: True)
+    store = FakeStore(QWEN)
+    store.files.update({E4B: [("model.safetensors", 500)], DRAFTER: [("model.safetensors", 100)]})
+    return Registry(loader=lambda hf_id: FakeEngine(hf_id, []), store=store, speculation="auto")
+
+
+def test_on_a_phone_e4b_brings_its_drafter_and_takes_it_along(phone):
+    [offer], [alone] = inapp.offers(phone), phone.offers()
+    assert offer["download_size"] == alone["download_size"] + phone.assistants(E4B)[0]["download_size"]
+    plan = inapp.pull_plan(E4B, registry=phone)
+    assert plan["size"] == plan["download_size"] == 500 + phone.assistants(E4B)[0]["download_size"]
+
+    last = {event["digest"]: event["completed"] for event in inapp.pull_steps(E4B, registry=phone)}
+    assert last == {"model.safetensors": 500, f"{DRAFTER}/model.safetensors": 100}
+    assert phone.store.get(DRAFTER) is not None
+
+    inapp.delete(E4B, registry=phone)
+    assert phone.store.get(DRAFTER) is None and phone.store.get(QWEN) is not None
+
+
+def test_e4b_is_pulled_also_when_its_drafter_cannot_be(phone, caplog, monkeypatch):
+    download = phone.store.download_iter
+    monkeypatch.setattr(phone.store, "download_iter", lambda hf_id: download("nobody/does-not-exist" if hf_id == DRAFTER else hf_id))
+    assert inapp.pull(E4B, registry=phone) == E4B
+    assert phone.store.get(E4B) is not None and phone.store.get(DRAFTER) is None
+    assert "without its drafter" in caplog.text
+
+
+def test_with_drafting_off_or_on_a_computer_a_model_comes_alone(phone, monkeypatch):
+    from api.src.main import registry as registry_module
+
+    phone._speculation = "off"
+    assert {event["digest"] for event in inapp.pull_steps(E4B, registry=phone)} == {"model.safetensors"}
+    phone._speculation = "auto"
+    monkeypatch.setattr(registry_module, "on_phone", lambda: False)
+    inapp.delete(E4B, registry=phone)
+    assert {event["digest"] for event in inapp.pull_steps(E4B, registry=phone)} == {"model.safetensors"}
+
+
 def test_the_time_a_conversation_names_is_one_short_line():
     from datetime import datetime, timedelta, timezone
     from api.src.main.harness import time_prefix

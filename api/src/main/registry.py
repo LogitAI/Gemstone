@@ -72,11 +72,11 @@ class AssistantEntry:
     hf_id: str
     kind: str  # "autoregressive" or "diffusion"
     download_size: int  # bytes of the files a pull fetches (weights, tokenizer, config), shown before a download
-    phones: bool = True  # whether it is offered and used on a phone too
+    phones: bool = False  # whether it is offered and used on a phone too: only a pair that was measured on one
 
 
 GEMMA4_E2B_ASSISTANT = AssistantEntry("google/gemma-4-E2B-it-assistant", "autoregressive", 189_738_228)
-GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092, phones=False)
+GEMMA4_E4B_ASSISTANT = AssistantEntry("google/gemma-4-E4B-it-assistant", "autoregressive", 191_311_092, phones=True)
 
 # The assistant models of a target, the preferred one first. They are used only when they are in the local
 # store: nothing downloads them but a pull by their own name.
