@@ -30,10 +30,10 @@ def small_llama(folder):
         num_key_value_heads=1, max_position_embeddings=2048, initializer_range=0.5)), folder)
 
 
-def load(folder, monkeypatch):
+def load(folder, monkeypatch, compiled=False):
     monkeypatch.setattr(prefix_cache, "PART", PART)
     monkeypatch.setattr(engine_module, "PART", PART)
-    engine = engine_module.Engine(folder, dtype=torch.float32, batching=False, compiled=False,
+    engine = engine_module.Engine(folder, dtype=torch.float32, batching=False, compiled=compiled,
                                   chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
     engine.read = []
     engine.model.register_forward_pre_hook(
@@ -138,6 +138,83 @@ def test_a_prompt_that_a_sliding_window_would_cut_is_read_in_one_go(needs_gemma4
     if 3 * PART + 20 < window:
         ask(gemma, short)
         assert gemma.read[0] == PART and gemma._prefixes.memory_bytes > 0
+
+
+@pytest.fixture
+def gemma(needs_gemma4, tmp_path, monkeypatch):
+    """ Small, its prompts longer than its sliding window, and its graphs not there yet. """
+    engine = load(make_target(tmp_path / "gemma"), monkeypatch, compiled=True)
+    if engine._compiled is None:
+        pytest.skip("only torchnative compiles in the background")
+    background = engine._compiled.torchnative_compile["background"]
+    rest = background.busy()  # the compile waits for requests, so it does not end while this is held
+    rest.__enter__()
+    assert not background.ready
+
+    def let_it_end():
+        nonlocal rest
+        if rest is not None:
+            rest, held = None, rest
+            held.__exit__(None, None, None)
+        assert background.wait(120) and background.ready, background.error
+
+    engine.let_the_compile_end = let_it_end
+    yield engine
+    let_it_end()
+    engine.close()
+
+
+def test_a_prompt_longer_than_a_sliding_window_is_kept_before_the_graphs_are_there(gemma):
+    """ Without this every question of a first start read the whole talk again. """
+    window = gemma.model.config.get_text_config().sliding_window
+    begin, one, two = words(gemma, window + 6 * PART, 1), words(gemma, 30, 2), words(gemma, 45, 3)
+    want = ask(gemma, begin + " " + two)
+    cold = bits(gemma)
+    assert not gemma._compiled.torchnative_compile["background"].ready
+    gemma._prefixes.clear()
+    ask(gemma, begin + " " + one)
+    held = []
+    take = gemma._prefixes.take
+    gemma._prefixes.take = lambda *a: held.append(take(*a)) or held[-1]
+    assert ask(gemma, begin + " " + two) == want
+    assert held[0][1] > window
+    assert cold and all(torch.equal(a, c) and torch.equal(b, d) for (a, b), (c, d) in zip(cold, bits(gemma)))
+
+
+def test_the_graphs_go_on_from_what_was_read_before_them(gemma):
+    """ The same bits as read by the graphs from the start, so the answer does not show when they came. """
+    begin, one, two = words(gemma, gemma.model.config.get_text_config().sliding_window + 6 * PART, 1), words(gemma, 30, 2), words(gemma, 45, 3)
+    ask(gemma, begin + " " + one)
+    gemma.let_the_compile_end()
+    after = ask(gemma, begin + " " + two)
+    warm = bits(gemma)
+    gemma._prefixes.clear()
+    assert ask(gemma, begin + " " + two) == after
+    assert warm and all(torch.equal(a, c) and torch.equal(b, d) for (a, b), (c, d) in zip(warm, bits(gemma)))
+
+
+def test_it_answers_like_a_cache_that_drops_what_leaves_the_window(gemma, monkeypatch):
+    text = words(gemma, gemma.model.config.get_text_config().sliding_window + 6 * PART, 4)
+    kept = ask(gemma, text)
+    assert gemma._prefixes.memory_bytes > 0
+    gemma._prefixes.clear()
+    monkeypatch.setattr(gemma, "_has_room_for_whole", lambda length: False)
+    assert ask(gemma, text) == kept
+    assert gemma._prefixes.memory_bytes == 0
+
+
+def test_it_needs_the_budget_and_the_free_memory(gemma, monkeypatch):
+    from api.src.main import registry
+
+    monkeypatch.setattr(registry, "available_memory", lambda: None)
+    assert gemma._has_room_for_whole(1000)
+    need = 1000 * gemma._position_bytes
+    for free, room in ((need + prefix_cache.SPARE, True), (need + prefix_cache.SPARE - 1, False)):
+        monkeypatch.setattr(registry, "available_memory", lambda: free)
+        assert gemma._has_room_for_whole(1000) is room
+    monkeypatch.setattr(registry, "available_memory", lambda: None)
+    gemma._prefixes.budget = need - 1
+    assert not gemma._has_room_for_whole(1000)
 
 
 def test_low_memory_drops_the_prompts_also_of_a_model_that_answers(small):

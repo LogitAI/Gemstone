@@ -18,6 +18,8 @@ PART = 512  # tokens read together. Smaller: less is read again after a change. 
 MOST = 4  # caches of one engine: a harness asks small questions beside its long conversation
 PHONE_FLOOR = 1_000_000_000  # a phone with less memory available than this keeps no prompt (agent proposal)
 
+SPARE = 1_000_000_000  # left free beside a cache that is made larger only to be kept (agent proposal)
+
 
 def parts(start: int, length: int) -> range:
     """ Where the parts of a prompt of `length` tokens end, from `start` on. Its last tokens are not a part. """

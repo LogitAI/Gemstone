@@ -549,7 +549,12 @@ request. An answer never depends on earlier requests; the time it takes may.
   share one another's; on a server open to a network, set `GEMSTONE_API_KEY`.
 - The cache itself says whether it can be cut back (`can_rewind`); one that cannot is not reused. A prompt of
   which nothing may be kept, and that cannot move to the batch, is read in one go: a limit is 0, or a sliding window would drop some of it (upstream
-  PyTorch, or a model that is not compiled yet).
+  PyTorch, or no room as in the next point).
+- **Before the graphs are there**, a model with a sliding window (Gemma 4) reads a prompt longer than the window into the
+  compiled model's cache, which keeps every position. Otherwise each question of a first start would read the whole
+  talk again. It takes more memory (E4B: 1.3 instead of 0.4 GB at 11,700 tokens), so only where the prompt's keys and
+  values fit `GEMSTONE_PREFIX_KV_MEMORY` and 1 GB stays free beside them (this number: agent proposal, not confirmed). The graphs go
+  on from it when they come, with the same bits.
 - An engine keeps at most `GEMSTONE_PREFIX_CACHES` caches (default 4) and `GEMSTONE_PREFIX_KV_MEMORY` bytes of
   them, the newest first; default an eighth of the machine's memory, at most 2 GB. 0 for either keeps
   nothing. A cache larger than that keeps its beginning. Unloading the model frees them.
