@@ -12,6 +12,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
 import hashlib
 import json
 import logging
+import math
 import os
 import shutil
 import struct
@@ -25,6 +26,8 @@ MAGIC = b"gemstone prompt\n"
 UNUSED = 30 * 24 * 3600.0  # seconds after which a file nobody used is deleted (owner, 2027-01-02)
 LEAVE_FREE = 10_000_000_000  # nothing is written when less would stay free on the disk (agent proposal)
 REMEMBERED = 64  # beginnings whose first questions are remembered
+
+SIZES = {"float32": 4, "float16": 2}  # the types that are written, and their bytes
 
 Part = List[Optional[tuple]]  # one (keys, values) for each layer, None for a layer that has none
 
@@ -86,7 +89,7 @@ class PromptDisk:
             return parts
         except FileNotFoundError:
             return None
-        except (OSError, ValueError, KeyError, TypeError, struct.error) as e:
+        except Exception as e:  # whatever it is, the request goes on without the file
             logger.warning("A kept beginning of a prompt was not readable and is deleted: %s", e)
             _delete(path)
             return None
@@ -200,6 +203,8 @@ def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: C
             return 0
         if shapes is None:
             shapes = _shapes(part)
+            if any(kind not in SIZES for of in shapes for kind, _ in of or ()):
+                return 0
             head = json.dumps({"parts": count, "layers": shapes}).encode()
             head = MAGIC + struct.pack("<II", FORMAT, len(head)) + head
             size = len(head) + sha.digest_size + count * sum(one.numel() * one.element_size() for of in part if of is not None for one in of)
@@ -217,7 +222,6 @@ def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: C
 
 
 def _read(file, size: int) -> List[Part]:
-    import numpy
     import torch
 
     start = file.read(len(MAGIC) + 8)
@@ -229,8 +233,9 @@ def _read(file, size: int) -> List[Part]:
     raw = file.read(length)
     sha = hashlib.sha256(start + raw)
     head = json.loads(raw)
-    each = [None if of is None else [(numpy.dtype(kind), tuple(shape)) for kind, shape in of] for of in head["layers"]]
-    of_part = sum(kind.itemsize * int(numpy.prod(shape)) for of in each if of is not None for kind, shape in of)
+    each = [None if of is None else [(getattr(torch, kind), tuple(shape), SIZES[kind] * math.prod(shape)) for kind, shape in of]
+            for of in head["layers"]]
+    of_part = sum(count for of in each for _, _, count in of or ())
     if len(start) + length + head["parts"] * of_part + sha.digest_size != size:
         raise ValueError("its length is wrong")
     found = []
@@ -238,12 +243,12 @@ def _read(file, size: int) -> List[Part]:
         part = []
         for of in each:
             tensors = []
-            for kind, shape in of or ():
-                data = bytearray(kind.itemsize * int(numpy.prod(shape)))
+            for kind, shape, count in of or ():
+                data = bytearray(count)
                 if file.readinto(data) != len(data):
                     raise ValueError("it ends too early")
                 sha.update(data)
-                tensors.append(torch.from_numpy(numpy.frombuffer(data, dtype=kind).reshape(shape)))
+                tensors.append(torch.frombuffer(data, dtype=kind).reshape(shape))
             part.append(None if of is None else tuple(tensors))
         found.append(part)
     if file.read(sha.digest_size) != sha.digest():
