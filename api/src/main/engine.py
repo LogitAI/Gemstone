@@ -26,8 +26,8 @@ import threading
 import time
 
 from .batch_attention import attend_to_own_keys, forget
-from .kv_cache import cache_argument, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
-from .prefix_cache import PART, PrefixCaches, new_cache, parts
+from .kv_cache import cache_argument, cache_memory_bytes, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
+from .prefix_cache import PART, SPARE, PrefixCaches, new_cache, parts
 from .reply_marks import ReplyMarks
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
@@ -150,6 +150,7 @@ class Engine:
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
     _compiled_assistant = None  # what it was compiled for: the drafter, with hooks of its own
+    _position_bytes: Optional[int] = None  # the keys and values of one token, asked for at the first long prompt
     _in_parts: Optional[bool] = None  # whether long prompts are read in parts (S1.12); asked for at the first one
 
     def __init__(
@@ -305,6 +306,19 @@ class Engine:
         if self._in_parts is None:
             self._in_parts = takes_static_cache(self.model)
         return self._in_parts
+
+    def _has_room_for_whole(self, length: int) -> bool:
+        """ Whether keys and values for each of `length` tokens fit the budget of kept prompts and the free memory. """
+        import torch
+        from .registry import available_memory
+
+        if self._position_bytes is None:  # one token through the model says it, for every architecture
+            cache = new_cache(self.model)
+            with torch.no_grad():
+                self.model(input_ids=torch.ones((1, 1), dtype=torch.long, device=self.model.device), use_cache=True, **{cache_argument(): cache})
+            self._position_bytes = cache_memory_bytes(cache)
+        need, available = length * self._position_bytes, available_memory()
+        return 0 < need <= self._prefixes.budget and (available is None or need + SPARE <= available)
 
     def _wait(self) -> Optional[float]:
         """ The longest a request waits for the model (None: without a limit). """
@@ -556,7 +570,12 @@ class Engine:
             # the whole preallocated cache, which without a token limit has room for the full context.
             model, fast = self.model, self._compiled
             takes = not kwargs or self._compiled_drafts and set(kwargs) == {"assistant_model"}
-            if fast is not None and takes and fast.torchnative_compile["background"].ready:
+            # But the own model's growing cache drops what leaves a sliding window, and then each question of a long
+            # talk would read all of it again. The compiled one's keeps it, before its graphs are there as well.
+            if fast is not None and takes and (fast.torchnative_compile["background"].ready or (
+                    session_kv is None and prefix_owner is not None and prompt_length > PART and self._prefixes.on
+                    and self._reads_in_parts() and not stays_whole(model, prompt_length + max_new_tokens)
+                    and self._has_room_for_whole(prompt_length))):
                 model = fast
                 if "assistant_model" in kwargs:
                     kwargs = {**kwargs, "assistant_model": self._compiled_assistant}
