@@ -675,7 +675,8 @@ Implemented (M3 scope, #66; several resident models and derived models, #75),
   `/v1/models` and the app sidebar) keeps a complete cached repo only if its snapshot's
   `config.json` describes a causal LM (`is_causal_lm`): `architectures` has an entry ending in
   `ForCausalLM` or `LMHeadModel`; with no `architectures`, `model_type` must be in transformers'
-  `AutoModelForCausalLM` mapping. This reads the file only (no network, no model load). Limits:
+  `AutoModelForCausalLM` mapping, which is read from transformers' file where it can be, so that the
+  first list does not wait for an import of torch. This reads files only (no network, no model load). Limits:
   it does not check for a chat template (a base model such as `gpt2` is listed), and an
   `architectures` list is trusted over `model_type`. `show` and loading by explicit name are not
   filtered. Safetensors headers are read once per snapshot and cached, not on every call.
