@@ -1,6 +1,7 @@
 package gemstone.framework.network.http
 
 import gemstone.framework.network.DownloadPlan
+import gemstone.framework.network.KeptPrompts
 import gemstone.framework.network.ModelCatalog
 import gemstone.framework.network.ModelOffer
 import gemstone.framework.network.PullProgress
@@ -80,6 +81,27 @@ class ModelsApi(
     /** Removes a model from the server's store via `DELETE /api/delete`; returns failure instead of throwing. */
     suspend fun delete(name: String): Result<Unit> = request {
         check(httpClient.delete(address().httpUrl("/api/delete")) { json("name" to JsonPrimitive(name)) })
+    }
+
+    /** What the server keeps of prompts on its disk, via `GET /api/prompts`; null: an older server, which keeps nothing. */
+    suspend fun keptPrompts(): Result<KeptPrompts?> = request {
+        val response = httpClient.get(address().httpUrl("/api/prompts")) { authorize(apiKey()) }
+        if (response.status == HttpStatusCode.NotFound) null else parsed(response)
+    }
+
+    /** Turns that on or off via `PUT /api/prompts`. Off deletes what is there. */
+    suspend fun keepPrompts(on: Boolean): Result<KeptPrompts?> = request {
+        parsed(httpClient.put(address().httpUrl("/api/prompts")) { json("on" to JsonPrimitive(on)) })
+    }
+
+    /** Deletes it via `DELETE /api/prompts`. */
+    suspend fun deletePrompts(): Result<KeptPrompts?> = request {
+        parsed(httpClient.delete(address().httpUrl("/api/prompts")) { authorize(apiKey()) })
+    }
+
+    private suspend fun parsed(response: HttpResponse): KeptPrompts {
+        check(response)
+        return KeptPrompts.parse(response.bodyAsText())
     }
 
     private suspend fun <T> request(block: suspend () -> T): Result<T> = try {

@@ -8,15 +8,19 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import gemstone.app.generated.resources.*
+import gemstone.framework.network.KeptPrompts
 import gemstone.framework.network.ServerAddress
+import gemstone.framework.network.formatSize
 import gemstone.framework.network.http.serverSettings
 import gemstone.framework.ui.compose.theme.AppColorSet.Companion.ColorSet
 import gemstone.framework.ui.compose.theme.ThemeMode
@@ -95,6 +99,7 @@ fun SettingsDialog() {
                         Text(stringResource(label))
                     }
                 }
+                SettingsViewModel.keptPrompts?.takeIf { it.available || it.bytes > 0 }?.let { KeptPromptsSetting(it) }
                 SettingsViewModel.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = { ChatViewModel.requestDeletion(ChatViewModel.DELETE_ALL) }) {
                     Text(stringResource(Res.string.settings_delete_all_chats), color = MaterialTheme.colorScheme.error)
@@ -108,6 +113,24 @@ fun SettingsDialog() {
             TextButton(onClick = { SettingsViewModel.cancel() }) { Text(stringResource(Res.string.settings_cancel)) }
         }
     )
+}
+
+
+/** The switch for what the server keeps of prompts on its disk, its size, and a button that deletes it (SPEC S1.12). */
+@Composable
+internal fun KeptPromptsSetting(kept: KeptPrompts) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(Res.string.settings_keep_prompts))
+            Text(stringResource(Res.string.settings_keep_prompts_text), style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = kept.on, enabled = kept.available, onCheckedChange = { SettingsViewModel.keepPrompts(it) })
+    }
+    if (kept.bytes > 0) {
+        TextButton(onClick = { SettingsViewModel.deletePrompts() }) {
+            Text(stringResource(Res.string.settings_delete_prompts, formatSize(kept.bytes)), color = MaterialTheme.colorScheme.error)
+        }
+    }
 }
 
 

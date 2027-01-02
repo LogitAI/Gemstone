@@ -568,6 +568,26 @@ request. An answer never depends on earlier requests; the time it takes may.
 - On a phone: at most 256 MB, nothing while less than 1 GB is available (this number: agent proposal,
   not confirmed), and all are dropped when the system reports low memory, also while a model answers.
 - A client that leaves while its prompt is read stops it at the end of the part.
+- **The fixed beginning stays on disk over a start** (owner, 2027-01-02; `api/src/main/prompt_disk.py`, [`serving/prompt-on-disk.md`](serving/prompt-on-disk.md)).
+  - Only the whole parts of what comes before the talk, the instructions and the tools: what the prompt has in common with two
+    others that differ in the first question. Never what the user typed. And only once two talks of the same client with different
+    first questions had it. Without instructions and tools nothing is written.
+  - The file holds keys and values, no text and no tokens. With the model much of the text could be worked out from them, so they are
+    treated like the text: `$HF_HOME/gemstone/prompts/<model>`, readable by the user only (0700, 0600).
+  - Of a layer with a sliding window only the last whole parts that the window can reach from the end are in the file (Gemma 4: one part). A talk
+    that goes on from the end, or after it, has the bits of reading everything. A prompt that parts from the file before its end reads from the
+    start, as without it, and what it reads fills the gap in memory.
+  - On for a server that only this computer can reach. Off for one open to the network, on phones, and when the server was started in a way that
+    does not say where it listens. Only for models on the CPU.
+  - At most `GEMSTONE_PROMPT_DISK` bytes for all models (default 1 GB; the longest unused go first; 0 turns it off and deletes what is
+    there at the next start). Nothing is written when less than 10 GB would stay free (1 and 10 GB: agent proposal, not confirmed).
+    What nobody used for 30 days is deleted when a model loads, and a model's files with the model.
+  - A file is found by a SHA-256 over the tokens, the client's key, the model's files, the type, the quantisation and the versions. One that does not
+    fit is not found; a damaged one is deleted and the prompt read as without it. The bits and the answer are the same.
+  - Measured (Mac mini M1, Gemma 4 E4B, 5,632 tokens of instructions): first text after a start in 4.2 to 4.3 s instead of 45.7 s, the same
+    answer; a file of 226 MB, written in 0.5 s.
+  - `GET /api/prompts` says `on`, `available` (whether the switch can turn it on) and `bytes`; `PUT` with `{"on": false}` turns it off, also for the next
+    starts, and deletes the files; `DELETE` only deletes them. The app has both in its settings (S2.7).
 - Not covered: a request that goes to the batch because another one is there (how many tokens of a prompt a batch reads together
   depends on who else is in it, so whole parts cannot be promised there and `allow_block_sharing` stays off), a request that drafts, and the chat app, whose session has a cache of its own (S1.4).
 - Reading in parts can change the last bits, and so an answer, against versions before this one.
@@ -590,7 +610,8 @@ request. An answer never depends on earlier requests; the time it takes may.
   third questions the version before was disturbed by other work (12 to 14 s); with the tree they took 0.8 to 1.1 s.
 
 Tests: `api/tests/test_alone_first.py` (a second request during the prompt, in the middle of the answer and at the same time);
-`api/tests/test_prefix_cache.py` (bits, branches, requests at once, owners, memory, cancelling); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
+`api/tests/test_prefix_cache.py` (bits, branches, requests at once, owners, memory, cancelling); `api/tests/test_prompt_disk.py` (the files: bits after a start, what is written and
+when, rights, limits, damage, the switch); `api/tests/test_batching.py` (two and four concurrent greedy requests equal sequential
 ones; a request in a batch attends to its own keys only; requests overlap in time, also with no `max_new_tokens`; a seeded sample is the same batched or alone, next to a greedy
 neighbour; cancelling or closing one stream leaves the others correct).
 Benchmarks: `benchmarks/batching_throughput.py` (1 versus N concurrent requests; measured on CI run
@@ -1403,6 +1424,9 @@ The server address and the API key can be set in the app (#166).
   plain-text key in the preferences) with in-memory stores. The platform secure stores have no
   automated test: CI runs on Linux without a Secret Service, and the Android, iOS, macOS and
   Windows stores need their platform.
+- A server that can keep the instructions of prompts on its disk (S1.12) shows a switch for that, and how much there is with a button that
+  deletes it. Both apply at once. Not with the engine in the app, nor with a server that is open to the network.
+  Test: `app/src/desktopTest/.../network/ModelsApiTest.kt` (the requests).
 - The user name shown in the sidebar is still hard-coded in `SettingsViewModel.kt`.
 
 ### S2.8 Clean Architecture layers: `planned` · G9

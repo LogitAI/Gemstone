@@ -16,8 +16,10 @@ Requests the batch cannot serve take the exclusive path, which is the M1 engine 
 from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 import copy
+import hashlib
 import inspect
 import itertools
+import json
 import logging
 import os
 import queue
@@ -28,6 +30,7 @@ import time
 from .batch_attention import attend_to_own_keys, forget
 from .kv_cache import cache_argument, cache_memory_bytes, empty_static, growing_cache, reads_first_token_alone, static_cache, stays_whole, takes_static_cache
 from .prefix_cache import PART, SPARE, PrefixCaches, new_cache, parts
+from .prompt_disk import Beginnings, PromptDisk
 from .reply_marks import ReplyMarks
 from .models.gemma4_assistant import MODEL_TYPES as GEMMA4_ASSISTANTS, TARGET_MODEL_TYPES, is_gemma4_assistant, only_accepted_kv, repair_kv_sharing, text_only
 
@@ -146,6 +149,7 @@ class Engine:
 
     alone_first = True  # a request that finds the model free runs alone until another one comes (S1.12)
     speculation = "off"  # whether requests draft (SPEC S1.18); `__init__` sets it for an engine with a drafter
+    _prefixes = PrefixCaches(0)  # keeps nothing; `__init__` gives every engine its own (S1.12)
     _compiled = None  # the model compiled in the background for the exclusive path (torchnative only, S1.11)
     _graphs_were_kept = False  # whether an earlier start left graphs, which are read in seconds
     _compiled_drafts = False  # whether it was compiled for the drafter as well (S1.18)
@@ -177,6 +181,7 @@ class Engine:
         speculation: str = "off",
         compiled: bool = True,
         graphs_dir: Optional[str] = None,
+        prompts_dir: Optional[str] = None,
     ):
         """
         `batching=False` turns continuous batching off: every request takes the exclusive path.
@@ -240,8 +245,13 @@ class Engine:
         self.chat_template = chat_template
         self.context_length = context_length or getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
         self._gate = _Gate()
-        from .settings import prefix_kv_memory
+        from .settings import prefix_kv_memory, prompt_disk
         self._prefixes = PrefixCaches(prefix_kv_memory())
+        self._beginnings = Beginnings()
+        self._fixed: Dict[str, List[int]] = {}
+        if prompts_dir is not None and self._prefixes.on and str(device) == "cpu":
+            self._sliding, self._prefixes.window_parts = _sliding_layers(self.model)
+            self._prefixes.disk = PromptDisk(prompts_dir, prompt_disk, _identity(model_id, self.model, quantization))
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
         # Continuous batching, or the reason it is off.
@@ -296,6 +306,7 @@ class Engine:
         if self._compiled is not None:
             fast, self._compiled = self._compiled, None
             fast.torchnative_compile["background"].stop()
+        self._prefixes.disk = None
         self._prefixes.clear()
         if self._batcher is not None:
             batcher, self._batcher = self._batcher, None
@@ -319,6 +330,42 @@ class Engine:
             self._position_bytes = cache_memory_bytes(cache)
         need, available = length * self._position_bytes, available_memory()
         return 0 < need <= self._prefixes.budget and (available is None or need + SPARE <= available)
+
+    def _fixed_beginning(self, messages, tools, template: dict, input_ids: List[int]) -> int:
+        """
+        How many tokens of the prompt come before the talk: what it has in common with two others that have the same
+        instructions and tools, and another first question. 0 without instructions and tools.
+        """
+        head = list(itertools.takewhile(lambda one: one.get("role") in ("system", "developer"), messages))
+        if not head and not tools:
+            return 0
+        key = hashlib.sha256(json.dumps([head, tools, template], sort_keys=True, default=str).encode("utf-8", "surrogatepass")).hexdigest()
+        fixed = self._fixed.get(key)
+        if fixed is None:
+            one, other = (self.tokenizer(self.tokenizer.apply_chat_template(
+                [*head, {"role": "user", "content": question}], tools=tools or None, chat_template=self.chat_template,
+                add_generation_prompt=True, tokenize=False, **template), add_special_tokens=False)["input_ids"] for question in ("a", "Zwei?"))
+            fixed = self._fixed[key] = list(one[:_common(one, other)])
+            while len(self._fixed) > 8:
+                del self._fixed[next(iter(self._fixed))]
+        return _common(fixed, input_ids)
+
+    def _write_beginning(self, owner: str, token_ids: List[int], compiled: bool) -> None:
+        """ Put the whole parts of `token_ids` on disk, part by part, and never beside a generation. """
+        prefixes, disk = self._prefixes, self._prefixes.disk
+
+        def piece(index):
+            with self._gate.exclusive(None):
+                return prefixes.piece(owner, token_ids, compiled, index) if prefixes.disk is disk and disk.on else None
+
+        def write():
+            try:
+                disk.write(owner, compiled, token_ids, PART, piece, self._sliding, prefixes.window_parts)
+            except Exception as e:  # a full disk, for one: the answers do not need the file
+                logger.warning("The fixed beginning of a prompt could not be written: %s", e)
+
+        if disk is not None and not disk.has(owner, compiled, token_ids, PART):
+            threading.Thread(target=write, daemon=True, name="gemstone-prompt-disk").start()
 
     def _wait(self) -> Optional[float]:
         """ The longest a request waits for the model (None: without a limit). """
@@ -450,6 +497,13 @@ class Engine:
         if settled is not None:
             settled["max_new_tokens"] = max_new_tokens
 
+        fixed = 0  # how much of the prompt may be written to disk
+        disk = self._prefixes.disk
+        if prefix_owner is not None and disk is not None and disk.on and prompt_length > PART and session_kv is None:
+            length = self._fixed_beginning(messages, tools, chat_template_kwargs or {}, input_ids) // PART * PART
+            question = next((one for one in messages if one.get("role") not in ("system", "developer")), None)
+            if length and self._beginnings.twice(prefix_owner, input_ids[:length], json.dumps(question, sort_keys=True, default=str)):
+                fixed = length
         params = None  # what the batch needs to serve the request
         if batchable and batcher.fits(prompt_length + max_new_tokens):
             if temperature > 0 and seed is None:
@@ -465,7 +519,7 @@ class Engine:
             else:
                 params = dict(_GREEDY)
         alone = (input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-                 kwargs, session_kv, params, pace, prefix_owner)
+                 kwargs, session_kv, params, pace, prefix_owner, fixed)
         if params is not None and not draft:
             chunks = self._alone_or_batched(alone, batcher.stream(input_ids, max_new_tokens, params, cancel))
         else:
@@ -508,14 +562,14 @@ class Engine:
 
     def _generate_exclusive(
         self, input_ids, max_new_tokens, temperature, top_p, top_k, min_p, typical_p, repeat_penalty, seed, cancel,
-        kwargs, session_kv=None, batch_params=None, pace=None, prefix_owner=None, share=None,
+        kwargs, session_kv=None, batch_params=None, pace=None, prefix_owner=None, fixed=0, share=None,
     ) -> Generator[str, None, None]:
         """
         One `model.generate`, with no other generation running (the M1 engine). With `batch_params` it gives
         the model up at the next step's end when another request waits to join the batch, and goes on in it.
         With `pace` a drafting reply that turns out slower than one without the drafter goes on without it.
         A long prompt is read in parts, of which `prefix_owner` may have some from an earlier request, and between
-        which it can be given up as well. `share`: the caller holds the gate already, and this is what it gave.
+        which it can be given up as well. `fixed`: so many of its tokens may be written to disk. `share`: the caller holds the gate already, and this is what it gave.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
@@ -648,6 +702,8 @@ class Engine:
                             result = model.generate(**generation_kwargs)
                         if keeps:
                             self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache, taken)
+                            if 0 < fixed <= read:
+                                self._write_beginning(prefix_owner, input_ids[:fixed], compiled)
                         if result is None:  # cancelled or given up between two parts of the prompt
                             streamer.end()
                             return
@@ -706,6 +762,30 @@ class Engine:
                 share(batcher.start, batcher.stop)
                 yield from batcher.run(
                     input_ids + accepted, max_new_tokens - len(accepted), batch_params, cancel, reply, accepted, turn)
+
+
+def _common(one: List[int], other: List[int]) -> int:
+    return next((at for at, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+
+
+def _sliding_layers(model) -> tuple:
+    """ The layers that look back over a window only, and in how many parts before a token that window can lie. """
+    config = model.config.get_text_config()
+    window, kinds = getattr(config, "sliding_window", None), getattr(config, "layer_types", None) or ()
+    layers = tuple(index for index, kind in enumerate(kinds) if kind == "sliding_attention") if window else ()
+    return layers, -(-(window - 1) // PART) if layers else 0
+
+
+def _identity(model_id: str, model, quantization: Optional[str]) -> str:
+    """ What keys and values depend on beside the tokens, for the names of `PromptDisk`'s files. """
+    import platform
+    import torch
+    import transformers
+    from .registry import weights_identity
+
+    return json.dumps([weights_identity(model_id), str(model.dtype), str(model.device), quantization, torch.__version__,
+                       transformers.__version__, platform.system(), platform.machine(), platform.python_version_tuple()[:2],
+                       model.config.to_json_string()], sort_keys=True)
 
 
 def _with_own_hooks(module):

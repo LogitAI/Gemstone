@@ -52,6 +52,19 @@ class ModelsApiTest {
     }
 
     @Test
+    fun whatTheServerKeepsOfPromptsIsReadSwitchedAndDeleted() = runBlocking {
+        answer = """{"on": true, "available": true, "bytes": 330000000}"""
+        assertEquals(KeptPrompts(on = true, available = true, bytes = 330_000_000), api.keptPrompts().getOrThrow())
+        answer = """{"on": false, "available": true, "bytes": 0}"""
+        assertEquals(KeptPrompts(on = false, available = true, bytes = 0), api.keepPrompts(false).getOrThrow())
+        assertEquals(0L, api.deletePrompts().getOrThrow()?.bytes)
+        assertEquals(listOf("GET /api/prompts ", """PUT /api/prompts {"on":false}""", "DELETE /api/prompts "), requests)
+        status = 404
+        assertEquals(null, api.keptPrompts().getOrThrow())  // an older server
+        assertTrue(api.keepPrompts(true).isFailure)
+    }
+
+    @Test
     fun anErrorInTheStreamAnEarlyEndAndABadStatusAreFailures() = runBlocking {
         answer = """{"error": "no such model"}"""
         assertEquals("no such model", api.pull("x/y").exceptionOrNull()?.message)

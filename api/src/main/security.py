@@ -70,6 +70,16 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def note_bind(host: str) -> None:
+    """ Where the server listens, also for the process that `--reload` starts. """
+    os.environ["GEMSTONE_BOUND_HOST"] = host
+
+
+def reached_from_here_only() -> bool:
+    """ Whether only this computer can reach the server. False when the server was started in a way that does not say so. """
+    return is_loopback_host(os.environ.get("GEMSTONE_BOUND_HOST", ""))
+
+
 _warned = False
 
 
