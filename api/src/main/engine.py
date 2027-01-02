@@ -807,6 +807,18 @@ def _with_own_hooks(module):
     return twin
 
 
+def _keep_replies_the_same():
+    """
+    On a computer the compiled model keeps its keys and values in float32, as the uncompiled one and the batch do, so that a
+    seed gives the same reply on each. torchnative would keep float16 on a 64-bit ARM processor; phones take that for the
+    memory and the speed. Who has set TORCHNATIVE_KV_FLOAT16 has chosen.
+    """
+    from .registry import on_phone
+
+    if not on_phone():
+        os.environ.setdefault("TORCHNATIVE_KV_FLOAT16", "0")
+
+
 def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tuple:
     """
     A model on the same weights that torchnative compiles in a thread, or None. It answers at once,
@@ -822,6 +834,7 @@ def _compile_in_background(model, assistant_model=None, graphs_dir=None) -> tupl
     if not takes_static_cache(model):
         return None, False
     takes = inspect.signature(in_background).parameters
+    _keep_replies_the_same()
     kept = {"cache_dir": graphs_dir} if graphs_dir is not None and "cache_dir" in takes else {}
     if assistant_model is None or hasattr(assistant_model.config, "target_layer_ids") or "assistant_model" not in takes:
         return in_background(model, **kept), False

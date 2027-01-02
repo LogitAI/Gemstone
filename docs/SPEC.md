@@ -392,6 +392,12 @@ Implemented (#84), `api/src/main/engine.py`:
   arguments (drafting), an architecture without a plain static cache for every layer (Mamba,
   and sliding windows on a torchnative without `static_cache`) and a torchnative without `in_background` run uncompiled as before. PyTorch and
   the batched path are not affected.
+- On a computer the compiled model's cache is float32, as the other two paths' is, so its replies are theirs. torchnative
+  0.1.0b14 would keep float16 on a 64-bit ARM processor; Gemstone sets `TORCHNATIVE_KV_FLOAT16=0` unless the variable is
+  set. The phone app keeps float16 for the memory and the speed. **There a sampled reply may be another one once the graphs are
+  ready.** SmolLM2-135M, 24 sampled tokens, float16 against float32: in `q8_0` the logits differ by up to 0.43 (they go up to 21) and the
+  text from the third token on, in `q4_0` by 0.62 and from the fifth; in float32 weights by 0.014, with the same text.
+  With a float32 cache all three are equal, bit for bit.
 - The compiled graphs are kept in `$HF_HOME/gemstone/graphs` (the app: the same place in its own models
   directory), so the next load of a model reads them instead of compiling, where torchnative can (torchnative#639).
   They are made again when the model, the drafter, torchnative, transformers or the number of threads is another,
