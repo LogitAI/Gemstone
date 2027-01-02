@@ -121,6 +121,36 @@ def test_thinking_switches_the_template(client, fake, thinking, want):  # noqa: 
     assert fake.calls[0].get("chat_template_kwargs") == (None if want is None else dict(enable_thinking=want))
 
 
+@pytest.mark.parametrize("body", [
+    {}, dict(system="Be kind.", thinking=dict(type="disabled")),
+    dict(tools=[TOOL], messages=[
+        dict(role="user", content="Weather?"), dict(role="assistant", content=[dict(type="tool_use", id="t1", name="get_weather", input=dict(city="Seoul"))]),
+        dict(role="user", content=[dict(type="tool_result", tool_use_id="t1", content="21C")])])])
+def test_a_count_is_what_the_reply_reports(client, fake, body):  # noqa: F811
+    replied = ask(client, **body).json()["usage"]["input_tokens"]
+    before = len(fake.calls)
+    request = {"model": "qwen3", "messages": [dict(role="user", content="Hi")], **body}
+    counted = client.post("/v1/messages/count_tokens?beta=true", json=request)
+    assert (counted.status_code, counted.json()) == (200, dict(input_tokens=replied)) and replied > 0
+    assert len(fake.calls) == before, "a count generates nothing"
+
+
+def test_a_count_refuses_and_frees_the_model_and_downloads_nothing(client, fake, monkeypatch):  # noqa: F811
+    from api.src.main import registry as registry_module
+    count = lambda **body: client.post("/v1/messages/count_tokens", json={"model": "qwen3", "messages": [dict(role="user", content="Hi")], **body})
+    image = count(messages=[dict(role="user", content=[dict(type="image", source={})])])
+    assert image.status_code == 400 and image.json()["error"]["type"] == "invalid_request_error"
+    assert count(model="nobody/nothing").status_code == 404
+
+    fetched = []
+    acquire = registry_module.registry.acquire
+    monkeypatch.setattr(registry_module.registry, "acquire", lambda hf_id, keep_alive, fetch=False: (fetched.append(fetch), acquire(hf_id, keep_alive, fetch))[1])
+    monkeypatch.setattr(messages_api, "count_prompt", lambda *_: 1 / 0)
+    assert count().status_code == 500
+    assert fetched == [False]
+    assert all(r.active == 0 for r in registry_module.registry._residents.values())
+
+
 def test_why_a_reply_ended(client, fake, monkeypatch):  # noqa: F811
     r = ask(client, stop_sequences=["!", "there"]).json()
     assert (r["stop_reason"], r["stop_sequence"], r["content"][0]["text"]) == ("stop_sequence", "there", "Hello")
