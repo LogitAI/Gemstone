@@ -274,6 +274,15 @@ class _StopMatcher:
 
 # --- generation ---------------------------------------------------------------------------------
 
+def count_prompt(engine, messages, tools, template_kwargs: Dict[str, Any]) -> int:
+    """ The tokens that `engine` reads for a request. """
+    text = engine.tokenizer.apply_chat_template(
+        messages, tools=tools, chat_template=getattr(engine, "chat_template", None),
+        add_generation_prompt=True, tokenize=False, **template_kwargs,
+    )
+    return len(engine.tokenizer.encode(text, add_special_tokens=False))
+
+
 class Generation:
     """
     One engine generation, stepped from worker threads. `step` returns the next batch of events,
@@ -335,15 +344,10 @@ class Generation:
         return self.settled.get("max_new_tokens", self.max_new_tokens)
 
     def prompt_tokens(self) -> int:
-        tokenizer = getattr(self.engine, "tokenizer", None)
-        if tokenizer is None:
+        if getattr(self.engine, "tokenizer", None) is None:
             return 0
         try:
-            text = tokenizer.apply_chat_template(
-                self.messages, tools=self.tools, chat_template=getattr(self.engine, "chat_template", None),
-                add_generation_prompt=True, tokenize=False, **self.template_kwargs,
-            )
-            return len(tokenizer.encode(text, add_special_tokens=False))
+            return count_prompt(self.engine, self.messages, self.tools, self.template_kwargs)
         except Exception:  # usage is informative; never fail a reply over it
             return 0
 

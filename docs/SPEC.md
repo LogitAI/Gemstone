@@ -1097,6 +1097,9 @@ and the built-in harness is not involved.
   long is a 400 with `prompt is too long: <n> tokens > <m> maximum`, by which Claude Code shortens its history. A
   server that is busy is a 503 `overloaded_error`, which clients repeat. A model that is not here and cannot be
   downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
+- **Count.** `POST /v1/messages/count_tokens` takes the same request without `max_tokens` and answers `{"input_tokens": n}`, the
+  number a reply to it reports: the prompt goes through the same template and nothing is generated. What the other route
+  refuses is refused here too. The model is loaded for it, but never downloaded: one that is not here is a 404.
 - The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
 - **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
   model writes JSON (Qwen3), tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5) or Gemma 4's own form
@@ -1113,7 +1116,7 @@ and the built-in harness is not involved.
   differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
   remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.
 
-Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, and message batches.
+Not yet: images, `tool_choice` `any` and `tool`, and message batches.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
 behind the real server it ran two tool calls, one in each form, and sent the results back. The connection works, but Qwen3-0.6B is too small for
