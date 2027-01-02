@@ -1094,13 +1094,19 @@ and the built-in harness is not involved.
   downloaded is a 404 with the reason, unlike the 503 of S1.10: Claude Code repeats a 503 for minutes without showing it. After a stream has started an error is an `error` event.
 - The API key may come in `x-api-key` as well as in `Authorization: Bearer`, on every route (S1.1).
 - **Forms of a call** (`api/src/main/tool_calls.py`, for all three public APIs). Between `<tool_call>` and `</tool_call>` a
-  model writes JSON (Qwen3) or tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5). The text says which; for tags the
-  tool's schema says which values are not text. A block that is neither is returned as text.
+  model writes JSON (Qwen3), tags (`<function=…><parameter=…>`, Qwen3-Coder and Qwen3.5) or Gemma 4's own form
+  (`call:NAME{key:<|"|>text<|"|>}`). The text says which; for tags the tool's schema says which values are not text. A
+  block that is none of them is returned as text.
+- **Gemma 4's marks** (`api/src/main/reply_marks.py`). It marks thoughts and calls with special tokens, which decoding
+  drops. The engine gives them out as `<think>` and `<tool_call>`, so that the app and every API read one form. After a
+  tool's result its prompt opens the thought itself; the reply then starts with `<think>`.
+- **A reply that fails** (error 500, or an error in the stream) leaves its cause in the server's log on every route, with the
+  place in the code and without the prompt.
 - **Prefix reuse with Claude Code.** Its first system block can carry a line `x-anthropic-billing-header`. If that line
   differs between requests, the prompts have no common beginning, and each is read whole (S1.12). Serving does not
   remove it; `CLAUDE_CODE_ATTRIBUTION_HEADER=0` in the client's environment does.
 
-Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, message batches, and the call format of Gemma 4.
+Not yet: `count_tokens`, images, `tool_choice` `any` and `tool`, and message batches.
 
 Checked by hand with Claude Code 2.1.357 (its own system prompt and 12 tools, 12,160 tokens). With a scripted engine
 behind the real server it ran two tool calls, one in each form, and sent the results back. The connection works, but Qwen3-0.6B is too small for
@@ -1109,7 +1115,13 @@ call that is not valid JSON, which came back as text. That was so in `q8_0` (whe
 `bfloat16` (a build before it). Asked by Claude Code itself to run one command, it called a tool that does not exist. In
 `q8_0` the first of the 16 took 64 s to its first output, later ones 27 to 41 s.
 
-Tests: `api/tests/test_messages_api.py` (a scripted engine).
+Gemma 4 E4B (`google/gemma-4-E4B-it-qat-mobile-transformers`) can do small work there, slowly. Checked on 2027-01-02 on the same Mac,
+one try each. Asked to run a command, it ran it and explained the failure rightly (314 s). Given a file of two functions with a
+bug in each and a failing test, it read both files, repaired both bugs, left the test alone and showed that it passes (11 requests,
+535 s; about 3 minutes to the first step, then 13 to 67 s a step). It then tried a `git commit` that nobody had asked for, first with a
+tool that does not exist; Claude Code refused it. The server took at most 5.3 GB.
+
+Tests: `api/tests/test_gemma4_calls.py`, `api/tests/test_messages_api.py` (a scripted engine).
 
 ## 2. Client (`app/`)
 

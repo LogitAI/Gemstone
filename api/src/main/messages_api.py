@@ -8,6 +8,7 @@ here. What a block cannot be turned into for the model is refused with its reaso
 from typing import Any, Dict, List, Optional, Tuple, Union
 import asyncio
 import json
+import logging
 import uuid
 
 import anyio
@@ -21,6 +22,8 @@ from . import security
 from .leases import LeasedStreamingResponse, acquire, once
 from .openai_api import SAMPLING_PARAMETERS, Generation, _model_defaults
 from .registry import ModelBusy, ModelUnavailable, PromptTooLong, in_catalogue, parse_keep_alive, unknown_model_message
+
+logger = logging.getLogger("gemstone.api")
 
 
 router = APIRouter(prefix="/v1")
@@ -177,6 +180,7 @@ def _error(e: Exception) -> MessagesError:
         return MessagesError(400, f"prompt is too long: {e.prompt_tokens} tokens > {most} maximum")
     if isinstance(e, ModelBusy):
         return MessagesError(503, str(e))
+    logger.error("Generation failed", exc_info=e)
     return MessagesError(500, f"Generation failed: {e}")
 
 
