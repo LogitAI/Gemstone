@@ -82,11 +82,14 @@ internal fun ModelManagement() {
 }
 
 
-/** A model the app proposes: a button that checks it, or why this device should not have it. */
+/** A model the app proposes: what it is good for, and a button that checks it, or why this device should not have it. */
 @Composable
 private fun OfferRow(offer: ModelOffer) {
     val text = stringResource(Res.string.model_offer, offer.name, formatSize(offer.downloadSize), formatSize(offer.memory))
-    if (offer.enoughMemory) ActionButton(text) { AIModelViewModel.chooseOffer(offer) }
+    if (offer.enoughMemory) {
+        ActionButton(text) { AIModelViewModel.chooseOffer(offer) }
+        if (offer.description.isNotBlank()) BodyText(offer.description)
+    }
     else BodyText(stringResource(Res.string.model_offer_no_memory, offer.name, formatSize(offer.memory)))
 }
 
