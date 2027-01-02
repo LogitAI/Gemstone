@@ -47,7 +47,7 @@ class ModelManagementTest {
         override fun chat(modelId: String, history: List<ChatMessage>, message: String): Flow<String> = emptyFlow()
 
         override suspend fun offers(): List<ModelOffer> = listOf(
-            ModelOffer("org/big", "Big", "", 3_530_000_000, 7_000_000_000, true),
+            ModelOffer("org/big", "Big", "Recommended for Korean", 3_530_000_000, 7_000_000_000, true),
             ModelOffer("org/huge", "Huge", "", 60_000_000_000, 64_000_000_000, false),
         ).filter { it.id != "org/big" || !stored }
 
@@ -98,6 +98,7 @@ class ModelManagementTest {
         }
         onNodeWithContentDescription("Model Settings").performClick()
         waitForText("Huge needs 64.0 GB of memory, more than there is")
+        onNodeWithText("Recommended for Korean").assertExists()
         onNodeWithText("Big: 3.5 GB to download, needs 7.0 GB of memory").performClick()
         waitForText("org/big: 3.5 GB to download, 20.0 GB free")
         assertEquals(0, engine.pulls)
