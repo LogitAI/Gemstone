@@ -93,6 +93,10 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:23100 ANTHROPIC_AUTH_TOKEN=x claude --model 
 `Authorization: Bearer <key>` 헤더입니다(헤더를 보낼 수 없는 Ollama 클라이언트는 키 없는 loopback 서버에서 쓰세요).
 `think: false`(Ollama), `reasoning_effort: "none"`(OpenAI)은 Qwen3 의 추론을 끕니다.
 
+Claude Code 에는 `qwen3` 보다 큰 모델이 필요합니다. `--model google/gemma-4-E4B-it-qat-mobile-transformers` 는 버그가 둘 있는 작은
+파일을 스스로 고쳤지만 느립니다(Mac mini M1 에서 9분). 첫 답은 긴 프롬프트를 다 읽은 뒤에 나옵니다.
+`claude --tools "Bash,Read,Edit,Write"` 로 켜면 나머지 도구가 빠져 프롬프트가 거의 절반으로 줄어듭니다.
+
 **3. 네이티브 클라이언트 실행**
 
 ```bash
