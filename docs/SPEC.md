@@ -1115,7 +1115,13 @@ call that is not valid JSON, which came back as text. That was so in `q8_0` (whe
 `bfloat16` (a build before it). Asked by Claude Code itself to run one command, it called a tool that does not exist. In
 `q8_0` the first of the 16 took 64 s to its first output, later ones 27 to 41 s.
 
-Tests: `api/tests/test_messages_api.py` (a scripted engine).
+Gemma 4 E4B (`google/gemma-4-E4B-it-qat-mobile-transformers`) can do small work there, slowly. Checked on 2027-01-02 on the same Mac,
+one try each. Asked to run a command, it ran it and explained the failure rightly (314 s). Given a file of two functions with a
+bug in each and a failing test, it read both files, repaired both bugs, left the test alone and showed that it passes (11 requests,
+535 s; about 3 minutes to the first step, then 13 to 67 s a step). It then tried a `git commit` that nobody had asked for, first with a
+tool that does not exist; Claude Code refused it. The server took at most 5.3 GB.
+
+Tests: `api/tests/test_gemma4_calls.py`, `api/tests/test_messages_api.py` (a scripted engine).
 
 ## 2. Client (`app/`)
 
