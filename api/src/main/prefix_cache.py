@@ -15,7 +15,6 @@ cache get memory of their own.
 """
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
-import os
 import threading
 
 from .kv_cache import append_parts, cache_length, cache_memory_bytes, can_rewind, has_room, part_bytes, part_of, rewind, shorten
@@ -37,6 +36,7 @@ class _Whole:
     cache: Any
     nodes: List["_Node"] = field(default_factory=list)
     lent: bool = False  # a request goes on in it
+    gaps: set = field(default_factory=set)  # the depths of the parts that came from a file without their sliding layers
     memory_bytes: int = 0
 
 
@@ -51,6 +51,7 @@ class _Node:
     own: Any = None  # one (keys, values) for each layer, None for a layer that has none
     memory_bytes: int = 0
     used: int = 0
+    gap: bool = False  # its sliding layers hold zeros: good only for tokens whose window does not reach it
 
     @property
     def part(self):
@@ -72,6 +73,8 @@ class PrefixCaches:
     def __init__(self, budget: int, disk=None):
         self.budget = budget
         self.disk = disk  # a `PromptDisk`, or None
+        self.window_parts = 0  # in how many parts before a token a sliding layer looks
+        self._useless: set = set()  # files that gave nothing longer, as they do not fit the budget
         self._lock = threading.RLock()
         self._clock = 0
         self._roots: Dict[tuple, _Node] = {}
@@ -90,7 +93,7 @@ class PrefixCaches:
         with self._lock:
             if self.disk is not None:
                 self._from_disk(owner, token_ids, compiled)
-            path = self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)
+            path = self._usable(owner, token_ids, compiled)
             if not path:
                 return None, 0
             length = len(path) * PART
@@ -109,6 +112,7 @@ class PrefixCaches:
                 whole, stay = _Whole(new(length)), 0
                 self._wholes.append(whole)
             whole.lent = True
+            whole.gaps = {depth for depth in whole.gaps if depth < stay} | {node.depth for node in path[stay:] if node.gap}
             if stay < len(path):
                 try:
                     append_parts(whole.cache, [node.part for node in path[stay:]])
@@ -148,23 +152,37 @@ class PrefixCaches:
 
     def _from_disk(self, owner: str, token_ids: List[int], compiled: bool) -> None:
         """ The nodes of a longer beginning than the tree has, from its file. `take` puts them into a cache. """
-        found = self.disk.find(owner, compiled, token_ids[:-1], PART, len(self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)))
-        kept = self.disk.read(found) if found is not None and os.path.getsize(found) <= self.budget else None
-        if not kept:
+        had = len(self._usable(owner, token_ids, compiled))
+        found = self.disk.find(owner, compiled, token_ids[:-1], PART, had)
+        if found is None or found in self._useless:
             return
-        node = self._roots.setdefault((owner, compiled), _Node())
-        for index, own in enumerate(kept):
-            ids = tuple(token_ids[index * PART:(index + 1) * PART])
-            if ids not in node.children:
-                size = sum(tensor.numel() * tensor.element_size() for of in own if of is not None for tensor in of)
-                node.children[ids] = _Node(index, ids, node, own=own, memory_bytes=size)
-            node = node.children[ids]
+        kept = self.disk.read(found)
+        sizes = [sum(tensor.numel() * tensor.element_size() for of in own if of is not None for tensor in of) for own, _ in kept or ()]
+        if sum(sizes) <= self.budget:
+            node = self._roots.setdefault((owner, compiled), _Node())
+            for index, (own, gap) in enumerate(kept or ()):
+                ids = tuple(token_ids[index * PART:(index + 1) * PART])
+                child = node.children.get(ids)
+                if child is None:
+                    child = node.children[ids] = _Node(index, ids, node, own=own, memory_bytes=sizes[index], gap=gap)
+                elif child.gap and not gap and child.whole is None:
+                    child.own, child.gap = own, False
+                node = child
+        if len(self._usable(owner, token_ids, compiled)) <= had:
+            self._useless.add(found)
+
+    def _usable(self, owner: str, token_ids: List[int], compiled: bool) -> List[_Node]:
+        """ The longest path after which no window reaches a gap. """
+        path = self._path(self._roots.get((owner, compiled)), token_ids, len(token_ids) - 1)
+        while any(node.gap for node in path[max(0, len(path) - self.window_parts):]):
+            path.pop()
+        return path
 
     def piece(self, owner: str, token_ids: List[int], compiled: bool, index: int) -> Optional[list]:
-        """ The keys and values of one part, copied, or None when the tree has it no more. """
+        """ The keys and values of one part, copied, or None when the tree has it no more or not all of it. """
         with self._lock:
             path = self._path(self._roots.get((owner, compiled)), token_ids, (index + 1) * PART)
-            if len(path) <= index:
+            if len(path) <= index or path[index].gap:
                 return None
             return [None if of is None else tuple(tensor.detach().clone() for tensor in of) for of in path[index].part]
 
@@ -203,6 +221,7 @@ class PrefixCaches:
             node.used = self._clock
             if node.whole is not whole:
                 before, node.whole, node.own = node.whole, whole, None
+                node.gap = node.depth in whole.gaps
                 if before is not None:
                     before.nodes.remove(node)
         whole.nodes = list(path)

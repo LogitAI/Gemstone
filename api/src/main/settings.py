@@ -120,7 +120,7 @@ def prefix_kv_memory() -> int:
 
 def prompt_disk() -> int:
     """
-    The most bytes of fixed beginnings of prompts on disk (GEMSTONE_PROMPT_DISK, SPEC S1.12; 0 keeps none). Default 2 GB for a
+    The most bytes of fixed beginnings of prompts on disk (GEMSTONE_PROMPT_DISK, SPEC S1.12; 0 keeps none). Default 1 GB for a
     server that only this computer can reach, and nothing for one open to the network or on a phone (owner, 2027-01-02).
     What was turned off in the app stays off.
     """
@@ -128,7 +128,7 @@ def prompt_disk() -> int:
     from .security import reached_from_here_only
     if os.path.exists(_prompts_off()):
         return 0
-    return _memory_setting("GEMSTONE_PROMPT_DISK", 2_000_000_000 if reached_from_here_only() and not on_phone() else 0)
+    return _memory_setting("GEMSTONE_PROMPT_DISK", 1_000_000_000 if reached_from_here_only() and not on_phone() else 0)
 
 
 def _prompts_off() -> str:

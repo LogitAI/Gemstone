@@ -29,8 +29,8 @@ answer waits for all 11,692 tokens again: 97 s on a Mac mini M1 (120 tokens/s).
 Measured on a Mac mini M1 on 2027-01-02, 4 threads, torchnative 0.1.0b13, before the compiled graphs were there, one run without the file and
 two with it. (A second run without it took 82 s beside other work and does not count.)
 
-Every position of a sliding-window layer is written too, as the tree in memory has it, so a talk that goes on from the file is like
-one that goes on in memory. (The last 511 tokens would be enough there and a third of the size, but such nodes could not be branched from.)
+Of the sliding-window layers the file has only the last part, 512 tokens: a token after the end looks back over 511. With every position it
+would be about three times as large. A prompt that parts from it before its end reads from the start, as without the file.
 
 ## What is written
 
@@ -57,14 +57,14 @@ does not fit is deleted, and the prompt is read as today.
 
 - `$HF_HOME/gemstone/prompts/<model>`, beside the kept graphs. Folder and files readable by the user only (0700 and 0600; on
   Windows the user's own profile).
-- At most 2 GB in all (`GEMSTONE_PROMPT_DISK`, 0 turns it off and deletes what is there). The longest unused go first. Nothing is written when
+- At most 1 GB in all (`GEMSTONE_PROMPT_DISK`, 0 turns it off and deletes what is there). The longest unused go first. Nothing is written when
   less than 10 GB would stay free on that disk.
 - Unused for 30 days: deleted at the next start.
 - Deleted with the model.
 - Off on phones, where the session keeps its own cache and storage is short.
 - In the settings: a switch, the size in use, and a button that deletes it.
 
-The numbers 2 GB and 10 GB are guesses to start from. One beginning of this size takes about 1 GB with E4B.
+The numbers 1 GB, 10 GB and 30 days are guesses to start from.
 
 ## Decided by the owner (2027-01-02)
 

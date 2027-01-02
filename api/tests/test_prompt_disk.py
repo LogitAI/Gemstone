@@ -15,7 +15,7 @@ import torch
 from api.src.main import engine as engine_module, prefix_cache, prompt_disk, registry, security, settings
 
 from .test_gemma4_assistant import make_target
-from .test_prefix_cache import PART, bits, needs_gemma4, same_bits, small_llama, words  # noqa: F401
+from .test_prefix_cache import PART, bits, branch, needs_gemma4, same_bits, small_llama, words  # noqa: F401
 
 TEMPLATE = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}"
 
@@ -31,8 +31,8 @@ def start(tmp_path, monkeypatch):
     model = small_llama(tmp_path / "model")
 
     def begin(folder=model, **more):
-        engine = engine_module.Engine(folder, dtype=torch.float32, batching=False, compiled=False, chat_template=TEMPLATE,
-                                      prompts_dir=str(tmp_path / "prompts" / "one"), **more)
+        engine = engine_module.Engine(folder, **{**dict(
+            dtype=torch.float32, batching=False, compiled=False, chat_template=TEMPLATE, prompts_dir=str(tmp_path / "prompts" / "one")), **more})
         engine.read = []
         engine.model.register_forward_pre_hook(
             lambda module, args, kwargs: engine.read.append(kwargs["input_ids"].shape[1]), with_kwargs=True)
@@ -82,7 +82,7 @@ def test_only_what_comes_before_the_talk_is_written(start):
     system, same = words(engine, 70, 1), words(engine, 150, 2)
     written = []
     disk = engine._prefixes.disk
-    real, disk.write = disk.write, lambda owner, compiled, ids, part, piece: written.append(ids) or real(owner, compiled, ids, part, piece)
+    real, disk.write = disk.write, lambda owner, compiled, ids, *rest: written.append(ids) or real(owner, compiled, ids, *rest)
     ask(engine, system, same + " " + words(engine, 30, 3))
     ask(engine, system, same + " " + words(engine, 30, 4))  # the questions begin the same, which is no reason to write them
     before = len(engine.tokenizer(f"system {system} user ", add_special_tokens=False)["input_ids"])
@@ -214,6 +214,70 @@ def test_a_model_with_a_sliding_window_answers_the_same(needs_gemma4, start, tmp
     warm = ask(start(folder=folder), system, question)
     monkeypatch.setenv("GEMSTONE_PROMPT_DISK", "0")
     assert ask(start(folder=folder), system, question) == warm
+
+
+def test_of_a_sliding_layer_only_the_window_at_the_end_is_written(needs_gemma4, start, tmp_path, monkeypatch):  # noqa: F811
+    """ Going on from the end of the file gives the answer and the bits of reading everything; parting earlier reads anew. """
+    folder = make_target(tmp_path / "gemma")
+
+    def gemma():
+        engine = start(folder=folder, compiled=True)
+        if engine._compiled is None:
+            pytest.skip("only torchnative keeps more than the window")
+        assert engine._compiled.torchnative_compile["background"].wait(120)
+        engine.held, take = [], engine._prefixes.take
+        engine._prefixes.take = lambda *a: engine.held.append(take(*a)) or engine.held[-1]
+        return engine
+
+    engine = gemma()
+    window = engine.model.config.get_text_config().sliding_window
+    system = words(engine, window + 6 * PART, 1)
+    earlier = engine.tokenizer.decode(engine.tokenizer(system, add_special_tokens=False)["input_ids"][:window + 2 * PART])
+    first, second, new = (words(engine, 3 * PART, seed) for seed in (2, 3, 4))
+    ask(engine, system, first)
+    ask(engine, system, second)
+    file, = files(start)
+    whole = sum(node.memory_bytes for node in branch(engine._prefixes)[:engine.held[-1][1] // PART])
+    assert file.stat().st_size < 0.8 * whole
+
+    monkeypatch.setenv("GEMSTONE_PROMPT_DISK", "0")
+    want = []
+    for text in (system, earlier):
+        cold = gemma()
+        want.append((ask(cold, text, new), bits(cold)))
+        more = ask(cold, text, new, want[-1][0], first)
+        want[-1] += (more, bits(cold))
+    monkeypatch.setenv("GEMSTONE_PROMPT_DISK", "100 MB")
+
+    warm = gemma()
+    assert ask(warm, system, new) == want[0][0]
+    held = warm.held[-1][1]
+    assert held > window
+    layers = len(bits(warm)) // len(branch(warm._prefixes))
+    after = (held // PART - warm._prefixes.window_parts) * layers
+    assert same_bits(bits(warm)[after:], want[0][1][after:]) and not same_bits(bits(warm), want[0][1])
+    assert ask(warm, system, new, want[0][0], first) == want[0][2]
+    assert same_bits(bits(warm)[after:], want[0][3][after:])
+    # What parts before the end of the file cannot use it. It reads everything, and then those parts are whole again.
+    assert ask(warm, earlier, new) == want[1][0]
+    assert warm.held[-1][1] == 0 and same_bits(bits(warm), want[1][1])
+    assert ask(warm, earlier, new, want[1][0], first) == want[1][2]
+    assert warm.held[-1][1] > window and same_bits(bits(warm), want[1][3])
+    assert ask(warm, system, new) == want[0][0]
+
+
+def test_a_file_that_does_not_fit_the_memory_is_read_once(start):
+    engine = start()
+    system = words(engine, 120, 1)
+    for seed in (2, 3):
+        ask(engine, system, words(engine, 20, seed))
+    other = start()
+    other._prefixes.budget = 1000
+    read, disk = [], other._prefixes.disk
+    real, disk.read = disk.read, lambda path: read.append(path) or real(path)
+    for seed in (4, 5):
+        ask(other, system, words(other, 20, seed))
+    assert len(read) == 1
 
 
 def test_the_app_turns_it_off_and_on_while_a_model_is_loaded(start, monkeypatch):

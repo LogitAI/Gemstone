@@ -249,6 +249,7 @@ class Engine:
         self._beginnings = Beginnings()
         self._fixed: Dict[str, List[int]] = {}
         if prompts_dir is not None and self._prefixes.on and str(device) == "cpu":
+            self._sliding, self._prefixes.window_parts = _sliding_layers(self.model)
             self._prefixes.disk = PromptDisk(prompts_dir, prompt_disk, _identity(model_id, self.model, quantization))
         self.queue_timeout = queue_timeout if queue_timeout is not None else queue_timeout_default()
 
@@ -358,7 +359,7 @@ class Engine:
 
         def write():
             try:
-                disk.write(owner, compiled, token_ids, PART, piece)
+                disk.write(owner, compiled, token_ids, PART, piece, self._sliding, prefixes.window_parts)
             except Exception as e:  # a full disk, for one: the answers do not need the file
                 logger.warning("The fixed beginning of a prompt could not be written: %s", e)
 
@@ -764,6 +765,14 @@ class Engine:
 
 def _common(one: List[int], other: List[int]) -> int:
     return next((at for at, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+
+
+def _sliding_layers(model) -> tuple:
+    """ The layers that look back over a window only, and in how many parts before a token that window can lie. """
+    config = model.config.get_text_config()
+    window, kinds = getattr(config, "sliding_window", None), getattr(config, "layer_types", None) or ()
+    layers = tuple(index for index, kind in enumerate(kinds) if kind == "sliding_attention") if window else ()
+    return layers, -(-(window - 1) // PART) if layers else 0
 
 
 def _identity(model_id: str, model, quantization: Optional[str]) -> str:

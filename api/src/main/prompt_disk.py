@@ -21,7 +21,7 @@ import time
 
 logger = logging.getLogger("gemstone.prompts")
 
-FORMAT = 1
+FORMAT = 2
 MAGIC = b"gemstone prompt\n"
 UNUSED = 30 * 24 * 3600.0  # seconds after which a file nobody used is deleted (owner, 2027-01-02)
 LEAVE_FREE = 10_000_000_000  # nothing is written when less would stay free on the disk (agent proposal)
@@ -80,8 +80,11 @@ class PromptDisk:
         """ Whether all whole parts of `token_ids` are in one file. """
         return self.find(owner, compiled, token_ids, part, len(token_ids) // part - 1) is not None
 
-    def read(self, path: str) -> Optional[List[Part]]:
-        """ The parts in `path`, or None (and no file any more) when it is damaged. """
+    def read(self, path: str) -> Optional[List[Tuple[Part, bool]]]:
+        """
+        The parts in `path`, each with whether its sliding layers are missing and hold zeros instead; or None (and no
+        file any more) when it is damaged.
+        """
         try:
             with open(path, "rb") as file:
                 parts = _read(file, os.path.getsize(path))
@@ -94,10 +97,12 @@ class PromptDisk:
             _delete(path)
             return None
 
-    def write(self, owner: str, compiled: bool, token_ids: List[int], part: int, piece: Callable[[int], Optional[Part]]) -> bool:
+    def write(self, owner: str, compiled: bool, token_ids: List[int], part: int, piece: Callable[[int], Optional[Part]],
+              sliding: Tuple[int, ...] = (), window_parts: int = 0) -> bool:
         """
         Write the whole parts of `token_ids`. `piece` gives the keys and values of one part, or None when the tree
-        has it no more; then nothing is kept. Returns whether there is a file now.
+        has it no more; then nothing is kept. Of the `sliding` layers only the last `window_parts` parts are written: no
+        token after them looks further back. Returns whether there is a file now.
         """
         count = len(token_ids) // part
         name = dict((n, name) for n, name in self._names(owner, compiled, token_ids, part)).get(count)
@@ -107,7 +112,7 @@ class PromptDisk:
         handle, temporary = tempfile.mkstemp(prefix="writing-", dir=self.folder)  # readable by the user only
         try:
             with os.fdopen(handle, "wb") as file:
-                size = _write(file, count, piece, self._may_take)
+                size = _write(file, count, piece, self._may_take, sliding, max(0, count - window_parts))
             if not size:
                 return False
             path = os.path.join(self.folder, name)
@@ -195,7 +200,7 @@ def _shapes(piece: Part) -> list:
     return [None if of is None else [[str(one.dtype).removeprefix("torch."), list(one.shape)] for one in of] for of in piece]
 
 
-def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: Callable[[int], bool]) -> int:
+def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: Callable[[int], bool], sliding, whole_from: int) -> int:
     shapes, sha, size = None, hashlib.sha256(), 0
     for index in range(count):
         part = piece(index)
@@ -205,15 +210,17 @@ def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: C
             shapes = _shapes(part)
             if any(kind not in SIZES for of in shapes for kind, _ in of or ()):
                 return 0
-            head = json.dumps({"parts": count, "layers": shapes}).encode()
+            short = [index for index in sliding if index < len(shapes) and shapes[index] is not None] if whole_from else []
+            bytes_of = [0 if of is None else sum(one.numel() * one.element_size() for one in of) for of in part]
+            head = json.dumps({"parts": count, "layers": shapes, "sliding": short, "whole_from": whole_from}).encode()
             head = MAGIC + struct.pack("<II", FORMAT, len(head)) + head
-            size = len(head) + sha.digest_size + count * sum(one.numel() * one.element_size() for of in part if of is not None for one in of)
+            size = len(head) + sha.digest_size + count * sum(bytes_of) - whole_from * sum(bytes_of[index] for index in short)
             if not may_take(size):
                 return 0
             sha.update(head)
             file.write(head)
-        for of in part:
-            for one in of or ():
+        for layer, of in enumerate(part):
+            for one in () if of is None or index < whole_from and layer in short else of:
                 raw = one.numpy().tobytes()
                 sha.update(raw)
                 file.write(raw)
@@ -221,7 +228,7 @@ def _write(file, count: int, piece: Callable[[int], Optional[Part]], may_take: C
     return size if count else 0
 
 
-def _read(file, size: int) -> List[Part]:
+def _read(file, size: int) -> List[Tuple[Part, bool]]:
     import torch
 
     start = file.read(len(MAGIC) + 8)
@@ -235,13 +242,18 @@ def _read(file, size: int) -> List[Part]:
     head = json.loads(raw)
     each = [None if of is None else [(getattr(torch, kind), tuple(shape), SIZES[kind] * math.prod(shape)) for kind, shape in of]
             for of in head["layers"]]
+    short, whole_from = set(head["sliding"]), head["whole_from"]
     of_part = sum(count for of in each for _, _, count in of or ())
-    if len(start) + length + head["parts"] * of_part + sha.digest_size != size:
+    missing = whole_from * sum(count for index in short for _, _, count in each[index])
+    if not 0 <= whole_from <= head["parts"] or len(start) + length + head["parts"] * of_part - missing + sha.digest_size != size:
         raise ValueError("its length is wrong")
     found = []
-    for _ in range(head["parts"]):
+    for index in range(head["parts"]):
         part = []
-        for of in each:
+        for layer, of in enumerate(each):
+            if index < whole_from and layer in short:
+                part.append(tuple(torch.zeros((1,) * len(shape), dtype=kind).expand(shape) for kind, shape, _ in of))
+                continue
             tensors = []
             for kind, shape, count in of or ():
                 data = bytearray(count)
@@ -250,7 +262,7 @@ def _read(file, size: int) -> List[Part]:
                 sha.update(data)
                 tensors.append(torch.frombuffer(data, dtype=kind).reshape(shape))
             part.append(None if of is None else tuple(tensors))
-        found.append(part)
+        found.append((part, index < whole_from and bool(short)))
     if file.read(sha.digest_size) != sha.digest():
         raise ValueError("its contents have changed")
     return found
