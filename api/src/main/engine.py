@@ -637,7 +637,9 @@ class Engine:
             # Reading in parts costs a little, so only where a later request can go on from them, or where another one
             # may take the model over between two (what the batch serves keeps keys and values by position). What decides
             # it is the request and the settings, never an earlier one.
-            in_parts = session_kv is None and pace is None and not kwargs and prompt_length > PART
+            # A block-diffusion drafter (it comes with a `speculation_type`) reads what the target made of every token of
+            # the prompt, so nothing may be skipped.
+            in_parts = session_kv is None and set(kwargs) <= {"assistant_model"} and prompt_length > PART
             keeps = (in_parts and prefix_owner is not None and self._prefixes.on and self._reads_in_parts()
                      and (model is not self.model or stays_whole(model, prompt_length + max_new_tokens)))
             in_parts = in_parts and (keeps or batch_params is not None)
@@ -679,9 +681,7 @@ class Engine:
                 try:
                     # torchnative's compiled model sees to both itself (torchnative#623).
                     drafting = "assistant_model" in generation_kwargs and model is self.model
-                    with torch.no_grad(), \
-                            _only_uncached_input(model) if drafting and cache_argument() in generation_kwargs else nullcontext(), \
-                            _assistant_kv(model, generation_kwargs["assistant_model"]) if drafting else nullcontext():
+                    with torch.no_grad():
                         cache = generation_kwargs.get(cache_argument())
                         if model is not self.model and prompt_length > 1 and reads_first_token_alone(model, cache):
                             model.generate(input_ids=inputs[:, :1], attention_mask=torch.ones_like(inputs[:, :1]),
@@ -699,15 +699,11 @@ class Engine:
                                            pad_token_id=generation_kwargs["pad_token_id"], **{cache_argument(): cache})
                             read = end
                         else:
-                            result = model.generate(**generation_kwargs)
-                        if keeps:
-                            self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache, taken)
-                            if 0 < fixed <= read:
-                                self._write_beginning(prefix_owner, input_ids[:fixed], compiled)
-                        if result is None:  # cancelled or given up between two parts of the prompt
-                            streamer.end()
-                            return
-                    if pace is not None and pace.gave_up:
+                            # Only around this: the parts above are read without the drafter.
+                            with _only_uncached_input(model) if drafting and cache_argument() in generation_kwargs else nullcontext(), \
+                                    _assistant_kv(model, generation_kwargs["assistant_model"]) if drafting else nullcontext():
+                                result = model.generate(**generation_kwargs)
+                    if result is not None and pace is not None and pace.gave_up:
                         rest = {k: v for k, v in generation_kwargs.items() if k not in ("assistant_model", "speculation_type")}
                         so_far = result.sequences
                         rest.update({
@@ -716,6 +712,13 @@ class Engine:
                             "streamer": _PartStreamer(streamer, first=False), cache_argument(): getattr(result, cache_argument())})
                         with torch.no_grad():
                             result = model.generate(**rest)
+                    if keeps:
+                        self._prefixes.keep(prefix_owner, input_ids[:read], compiled, cache, taken)
+                        if 0 < fixed <= read:
+                            self._write_beginning(prefix_owner, input_ids[:fixed], compiled)
+                    if result is None:  # cancelled or given up between two parts of the prompt
+                        streamer.end()
+                        return
                     if session_kv is not None:
                         sequences = getattr(result, "sequences", None)
                         past = getattr(result, cache_argument(), None)
