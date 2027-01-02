@@ -3,7 +3,7 @@ The marks of Gemma 4's replies in the form the rest of Gemstone reads (SPEC S1.1
 `<tool_call>` as text. Gemma 4 writes single special tokens, which decoding drops with the others: its thoughts ran into
 the answer, and a call came out as `call:now{zone:Asia/Seoul}` without the quotes that say where a string ends.
 """
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Union
 
 QUOTE = '<|"|>'  # around a string in a call of Gemma 4
 _MARKS = {"<|channel>": "<think>", "<channel|>": "</think>", "<|tool_call>": "<tool_call>", "<tool_call|>": "</tool_call>", QUOTE: QUOTE}
@@ -18,9 +18,11 @@ class ReplyMarks:
         complete = isinstance(vocabulary, dict) and all(token in vocabulary for token in _MARKS)
         self.by_id: Dict[int, str] = {vocabulary[token]: mark for token, mark in _MARKS.items()} if complete else {}
 
-    def decode(self, decode, tokens: Sequence[int]) -> str:
+    def decode(self, decode, tokens: Union[int, Sequence[int]]) -> str:
         """ The text of `tokens` with the marks in it; `decode` is the tokenizer's own, for the tokens in between. """
         out, part, mark = [], [], ""
+        if getattr(tokens, "ndim", None) == 0 or isinstance(tokens, int):  # one token, as the streamer of transformers 5.27 asks
+            tokens = [int(tokens)]
 
         def close():
             text = decode(part, skip_special_tokens=True) if part else ""

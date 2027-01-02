@@ -31,6 +31,7 @@ class Tokenizer:
         return out
 
     def decode(self, tokens, skip_special_tokens=False):
+        tokens = [tokens] if isinstance(tokens, int) else tokens
         names = {i: t for t, i in self.added_tokens_encoder.items()}
         return "".join(("" if skip_special_tokens else names[t]) if t in names else chr(t) for t in tokens)
 
@@ -54,16 +55,27 @@ def test_a_reply_that_arrives_token_by_token_never_takes_text_back():
     assert given == TEXT
 
 
-def test_the_streamer_of_transformers_gives_the_same():
+LINES = f"<|channel>thought\nOne.\n\nTwo.\n<channel|>- a\n- b\n<|tool_call>call:Write{{text:{QUOTE}x\n\n  y\n{QUOTE}}}<tool_call|><turn|>"
+LINES_TEXT = f"<think>\nOne.\n\nTwo.\n</think>- a\n- b\n<tool_call>call:Write{{text:{QUOTE}x\n\n  y\n{QUOTE}}}</tool_call>"
+
+
+def test_one_token_alone():
+    """ transformers 5.27's streamer asks for the last token by its number after every line. """
+    tokenizer = _LockedTokenizer(Tokenizer(), threading.Lock())
+    assert [tokenizer.decode(token, skip_special_tokens=True) for token in (10, 2, 5)] == ["\n", "<tool_call>", ""]
+
+
+@pytest.mark.parametrize("reply, text", [(REPLY, TEXT), (LINES, LINES_TEXT)])
+def test_the_streamer_of_transformers_gives_the_same(reply, text):
     streamers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     tokenizer = _LockedTokenizer(Tokenizer(), threading.Lock())
     streamer = streamers.TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
     streamer.put(torch.tensor([[65]]))
-    for token in tokenizer.ids(REPLY):
+    for token in tokenizer.ids(reply):
         streamer.put(torch.tensor([token]))
     streamer.end()
-    assert "".join(streamer) == TEXT
+    assert "".join(streamer) == text
 
 
 def test_another_tokenizer_is_left_alone():
