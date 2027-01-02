@@ -392,6 +392,12 @@ Implemented (#84), `api/src/main/engine.py`:
   arguments (drafting), an architecture without a plain static cache for every layer (Mamba,
   and sliding windows on a torchnative without `static_cache`) and a torchnative without `in_background` run uncompiled as before. PyTorch and
   the batched path are not affected.
+- On torchnative and Apple's GPU (`mps`, #388) the compiled model serves every request, also before its graphs are
+  there, one at a time (`batching_unavailable` says so). The token ids are on the CPU, so the stop test and the sampler
+  work there. At load the engine makes two sampled tokens; a torchnative that cannot do that for this model is refused with
+  a `ValueError` that names the CPU, instead of failing at the first request. A drafter that torchnative does not compile
+  is left out with a line in the log. With `q8_0` and `q4_0` the replies may differ from the CPU's: the two have
+  kernels of their own for such weights. PyTorch on `mps` serves as on the CPU. Test: `test_mps.py`.
 - The compiled graphs are kept in `$HF_HOME/gemstone/graphs` (the app: the same place in its own models
   directory), so the next load of a model reads them instead of compiling, where torchnative can (torchnative#639).
   They are made again when the model, the drafter, torchnative, transformers or the number of threads is another,
