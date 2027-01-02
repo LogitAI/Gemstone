@@ -113,6 +113,7 @@ class PrefixCaches:
                     raise
             self._settle(whole, path)
             whole.memory_bytes = cache_memory_bytes(whole.cache)
+            self._make_room()
             return whole.cache, length
 
     def keep(self, owner: str, token_ids: List[int], compiled: bool, cache, taken=None) -> None:
