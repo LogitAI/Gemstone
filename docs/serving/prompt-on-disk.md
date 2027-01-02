@@ -1,4 +1,4 @@
-# The fixed beginning of a prompt on disk 
+# The fixed beginning of a prompt on disk
 
 It writes something made from a prompt's text to disk, so the owner decided first (2027-01-02, at the end). What the code does is
 in SPEC S1.12 (`api/src/main/prompt_disk.py`).
@@ -54,14 +54,14 @@ does not fit is deleted, and the prompt is read as today.
 
 - `$HF_HOME/gemstone/prompts/<model>`, beside the kept graphs. Folder and files readable by the user only (0700 and 0600; on
   Windows the user's own profile).
-- At most 1 GB in all (`GEMSTONE_PROMPT_DISK`, 0 turns it off and deletes what is there). The longest unused go first. Nothing is written when
+- At most 2 GB in all (`GEMSTONE_PROMPT_DISK`, 0 turns it off and deletes what is there). The longest unused go first. Nothing is written when
   less than 10 GB would stay free on that disk.
 - Unused for 30 days: deleted at the next start.
 - Deleted with the model.
 - Off on phones, where the session keeps its own cache and storage is short.
 - In the settings: a switch, the size in use, and a button that deletes it.
 
-The numbers 1 GB, 10 GB and 30 days are guesses to start from.
+The numbers 2 GB and 10 GB are guesses to start from. One beginning of this size takes about 1 GB with E4B.
 
 ## Decided by the owner (2027-01-02)
 

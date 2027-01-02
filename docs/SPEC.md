@@ -576,8 +576,8 @@ request. An answer never depends on earlier requests; the time it takes may.
     treated like the text: `$HF_HOME/gemstone/prompts/<model>`, readable by the user only (0700, 0600).
   - On for a server that only this computer can reach. Off for one open to the network, on phones, and when the server was started in a way that
     does not say where it listens. Only for models on the CPU.
-  - At most `GEMSTONE_PROMPT_DISK` bytes for all models (default 1 GB; the longest unused go first; 0 turns it off and deletes what is
-    there at the next start). Nothing is written when less than 10 GB would stay free (1 and 10 GB: agent proposal, not confirmed).
+  - At most `GEMSTONE_PROMPT_DISK` bytes for all models (default 2 GB; the longest unused go first; 0 turns it off and deletes what is
+    there at the next start). Nothing is written when less than 10 GB would stay free (2 and 10 GB: agent proposal, not confirmed).
     What nobody used for 30 days is deleted when a model loads, and a model's files with the model.
   - A file is found by a SHA-256 over the tokens, the client's key, the model's files, the type, the quantisation and the versions. One that does not
     fit is not found; a damaged one is deleted and the prompt read as without it. The bits and the answer are the same.
